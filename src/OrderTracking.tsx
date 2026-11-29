@@ -602,7 +602,7 @@ export default function OrderTracking({
                 Aucun résultat pour <span className="font-mono text-zinc-800 dark:text-zinc-200">{phone ? normalizePhoneInput(countryCode, phone) : reference}</span>. Vérifiez les informations saisies lors de la commande.
               </p>
               <a
-                href={`https://wa.me/22892733939?text=${encodeURIComponent(
+                href={`https://wa.me/22873167070?text=${encodeURIComponent(
                   "Bonjour GoodDoctor's Shop, j'ai besoin d'aide pour retrouver le suivi de ma commande."
                 )}`}
                 target="_blank"
@@ -639,7 +639,7 @@ export default function OrderTracking({
                 const orderItems = Array.isArray(order.items) ? order.items : []
                 const totalAmount = Number(order.total_amount || order.final_amount || 0)
                 const waMsg = `Bonjour GoodDoctor's Shop, je vous contacte au sujet de ma commande #${order.order_number}.`
-                const waLink = `https://wa.me/22892733939?text=${encodeURIComponent(waMsg)}`
+                const waLink = `https://wa.me/22873167070?text=${encodeURIComponent(waMsg)}`
 
                 return (
                   <article key={order.order_number || order.id} className="track-card">
