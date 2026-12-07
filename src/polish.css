@@ -2447,6 +2447,11 @@ a {
 :root.dark .drawer-close-btn:hover, :root.dark .drawer-close-btn:active { background: #087fb5; border-color: #087fb5; color: #ffffff; }
 :root.dark .detail-carousel-container { background: #181d19; border-color: var(--color-border); }
 :root.dark .detail-thumb { background: #181d19; border-color: var(--color-border); }
+:root.dark .detail-variants { background: #181d19; border-color: var(--color-border); }
+:root.dark .detail-variants b { color: #cbd5e1; }
+:root.dark .detail-variant-chip { background: #131714; border-color: var(--color-border); color: #e2e8f0; }
+:root.dark .detail-variant-chip:hover { border-color: #38bdf8; }
+:root.dark .detail-variant-chip.active { background: rgba(56, 189, 248, 0.14); border-color: #38bdf8; color: #f8fafc; box-shadow: 0 0 0 2px rgba(56, 189, 248, 0.22); }
 :root.dark .detail-close-secondary-btn { background: #1e241f; border-color: var(--color-border); color: #cbd5e1; }
 :root.dark .detail-close-secondary-btn:hover { background: #283229; color: #f8fafc; }
 :root.dark .detail-title { color: #f8fafc; }
@@ -2744,6 +2749,11 @@ a {
   :root:not(.light) .drawer-close-btn:hover, :root:not(.light) .drawer-close-btn:active { background: #087fb5; border-color: #087fb5; color: #ffffff; }
   :root:not(.light) .detail-carousel-container { background: #181d19; border-color: var(--color-border); }
   :root:not(.light) .detail-thumb { background: #181d19; border-color: var(--color-border); }
+  :root:not(.light) .detail-variants { background: #181d19; border-color: var(--color-border); }
+  :root:not(.light) .detail-variants b { color: #cbd5e1; }
+  :root:not(.light) .detail-variant-chip { background: #131714; border-color: var(--color-border); color: #e2e8f0; }
+  :root:not(.light) .detail-variant-chip:hover { border-color: #38bdf8; }
+  :root:not(.light) .detail-variant-chip.active { background: rgba(56, 189, 248, 0.14); border-color: #38bdf8; color: #f8fafc; box-shadow: 0 0 0 2px rgba(56, 189, 248, 0.22); }
   :root:not(.light) .detail-close-secondary-btn { background: #1e241f; border-color: var(--color-border); color: #cbd5e1; }
   :root:not(.light) .detail-close-secondary-btn:hover { background: #283229; color: #f8fafc; }
   :root:not(.light) .detail-title { color: #f8fafc; }

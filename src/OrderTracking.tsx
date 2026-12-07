@@ -8,7 +8,7 @@ import {
   isTrustedCashPayUrl,
   type TrackedOrder,
 } from './cashpay'
-import type { Product } from './useProducts'
+import { resolveVariantImage, type Product } from './useProducts'
 
 const COUNTRY_CODES = [
   { value: '+228', label: '🇹🇬 +228' },
@@ -144,10 +144,10 @@ export default function OrderTracking({
       const fullPhone = normalizePhoneInput(code, searchPhoneRaw)
       const phoneDigits = fullPhone.replace(/\D/g, '')
 
-      if (phoneDigits.length < 8 && cleanRef.length < 8) {
+      if (cleanRef.length < 8) {
         if (!silent) {
           setErrorMsg(
-            'Veuillez saisir votre numéro de téléphone (au moins 8 chiffres) ou votre référence de commande.'
+            'Veuillez saisir votre référence de commande (ex : GDS-...) ainsi que votre numéro de téléphone.'
           )
         }
         return
@@ -417,7 +417,7 @@ export default function OrderTracking({
           <span className="track-eyebrow">Service Logistique</span>
           <h1 className="track-title">Suivi de commande</h1>
           <p className="track-subtitle">
-            Renseignez votre numéro de téléphone ou votre référence pour suivre votre colis.
+            Renseignez votre référence de commande (et votre téléphone pour accéder aux détails complets).
           </p>
         </div>
 
@@ -525,8 +525,7 @@ export default function OrderTracking({
                         : recentPhone
                       setCountryCode(codeToUse)
                       setPhone(localNum)
-                      setReference('')
-                      executeSearch(localNum, '', codeToUse, false)
+                      executeSearch(localNum, reference || recentRef, codeToUse, false)
                     }}
                   >
                     {recentPhone}
@@ -620,7 +619,7 @@ export default function OrderTracking({
                 const isPaid = String(order.payment_status || '').toLowerCase() === 'paid'
                 const isFailed = String(order.payment_status || '').toLowerCase() === 'failed'
                 const isCancelled = derivedKey === 'cancelled'
-                const needsPayment = !isPaid && !isCancelled && !order.is_delivered
+                const needsPayment = !order.pii_restricted && !isPaid && !isCancelled && !order.is_delivered
 
                 const dateStr = order.created_at
                   ? new Date(order.created_at).toLocaleDateString('fr-FR', {
@@ -718,8 +717,16 @@ export default function OrderTracking({
                               (rawItemImg.startsWith('/') && !rawItemImg.startsWith('//'))
                                 ? rawItemImg
                                 : ''
+                            const variantResolvedImg = matchedProd
+                              ? resolveVariantImage(
+                                  matchedProd,
+                                  item.selectedSize ?? undefined,
+                                  item.selectedColor ?? undefined,
+                                  item.variant ?? undefined
+                                )
+                              : ''
                             const imgUrl =
-                              safeItemImg || matchedProd?.images?.[0]?.url || FALLBACK_IMG
+                              safeItemImg || variantResolvedImg || matchedProd?.images?.[0]?.url || FALLBACK_IMG
                             const variants: string[] = []
                             if (item.variant) variants.push(item.variant)
                             if (item.selectedColor) variants.push(item.selectedColor)
@@ -751,26 +758,34 @@ export default function OrderTracking({
                     )}
 
                     {/* Métadonnées minimalistes (Destinataire + Montant) */}
-                    <div className="track-meta-row">
-                      <div className="track-meta-col">
-                        <span className="track-section-label">Destinataire &amp; Livraison</span>
-                        <span className="track-meta-val font-semibold">{order.customer_name || 'Client'}</span>
-                        <span className="track-meta-sub">
-                          {order.customer_address || order.delivery_address || 'Lomé, Togo'}
+                    {order.pii_restricted ? (
+                      <div className="track-alert-banner" style={{ marginTop: '12px' }}>
+                        <span>
+                          Saisissez également le numéro de téléphone associé à cette commande ci-dessus pour afficher l'adresse, les articles et le lien de paiement.
                         </span>
-                        {order.customer_phone && (
-                          <span className="track-meta-sub font-mono">{order.customer_phone}</span>
-                        )}
                       </div>
+                    ) : (
+                      <div className="track-meta-row">
+                        <div className="track-meta-col">
+                          <span className="track-section-label">Destinataire &amp; Livraison</span>
+                          <span className="track-meta-val font-semibold">{order.customer_name || 'Client'}</span>
+                          <span className="track-meta-sub">
+                            {order.customer_address || order.delivery_address || 'Lomé, Togo'}
+                          </span>
+                          {order.customer_phone && (
+                            <span className="track-meta-sub font-mono">{order.customer_phone}</span>
+                          )}
+                        </div>
 
-                      <div className="track-meta-col text-right">
-                        <span className="track-section-label">Règlement</span>
-                        <span className={`track-pay-status ${isPaid ? 'is-paid' : isFailed ? 'is-failed' : 'is-pending'}`}>
-                          {isPaid ? 'Payé ✓' : isFailed ? 'Échec' : 'En attente'}
-                        </span>
-                        <span className="track-total-val">{formatMoney(totalAmount)}</span>
+                        <div className="track-meta-col text-right">
+                          <span className="track-section-label">Règlement</span>
+                          <span className={`track-pay-status ${isPaid ? 'is-paid' : isFailed ? 'is-failed' : 'is-pending'}`}>
+                            {isPaid ? 'Payé ✓' : isFailed ? 'Échec' : 'En attente'}
+                          </span>
+                          <span className="track-total-val">{formatMoney(totalAmount)}</span>
+                        </div>
                       </div>
-                    </div>
+                    )}
 
                     {/* Action Paiement si en attente */}
                     {needsPayment && (
@@ -826,9 +841,9 @@ export default function OrderTracking({
         <div className="track-faq">
           <span className="track-faq-eyebrow">Aide &amp; Renseignements</span>
           <details className="track-faq-item">
-            <summary>Comment suivre une commande sans le numéro de référence ?</summary>
+            <summary>Pourquoi dois-je saisir la référence et le numéro de téléphone ?</summary>
             <p>
-              Entrez simplement le numéro de téléphone utilisé lors de votre achat. L'ensemble des commandes associées à ce numéro s'affichera automatiquement.
+              La référence seule affiche uniquement l'état d'avancement du colis. Pour protéger vos données personnelles, le numéro de téléphone utilisé lors de l'achat est requis pour afficher l'adresse, le détail des articles et le règlement.
             </p>
           </details>
           <details className="track-faq-item">

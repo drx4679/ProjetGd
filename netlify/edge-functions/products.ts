@@ -397,6 +397,11 @@ async function fetchVariantAvailabilityState(
   return { hiddenSet, direct }
 }
 
+const pickMediaFields = (v: any) => ({
+  image_url: typeof v?.image_url === "string" && v.image_url.trim() ? v.image_url.trim() : null,
+  images: Array.isArray(v?.images) ? v.images.filter((u: any) => typeof u === "string" && u.trim()) : [],
+})
+
 function sanitizeCatalog2Item(item: any, hiddenSet: Set<string>, direct: DirectVariantsMap) {
   if (!item || typeof item !== "object") return null
   const articleId = Number(item._original_id || item.id)
@@ -436,6 +441,7 @@ function sanitizeCatalog2Item(item: any, hiddenSet: Set<string>, direct: DirectV
           name: s?.name || "",
           sale_price: s?.sale_price ?? null,
           is_published: true,
+          ...pickMediaFields(s),
         }))
 
       // Si cette couleur possédait des tailles mais qu'elles ont toutes été retirées de la boutique, retirer la couleur
@@ -448,6 +454,7 @@ function sanitizeCatalog2Item(item: any, hiddenSet: Set<string>, direct: DirectV
         name: c?.name || "",
         sale_price: c?.sale_price ?? null,
         is_published: true,
+        ...pickMediaFields(c),
         sizes: filteredSizes,
       })
     }
@@ -462,6 +469,7 @@ function sanitizeCatalog2Item(item: any, hiddenSet: Set<string>, direct: DirectV
       name: m?.name || "",
       sale_price: m?.sale_price ?? null,
       is_published: true,
+      ...pickMediaFields(m),
       colors: filteredColors,
     })
   }
@@ -478,6 +486,7 @@ function sanitizeCatalog2Item(item: any, hiddenSet: Set<string>, direct: DirectV
         name: s.name || "",
         sale_price: s.sale_price ?? null,
         is_published: true,
+        ...pickMediaFields(s),
       }))
       const mappedColors =
         dColors.length > 0
@@ -486,6 +495,7 @@ function sanitizeCatalog2Item(item: any, hiddenSet: Set<string>, direct: DirectV
               name: c.name || "",
               sale_price: c.sale_price ?? null,
               is_published: true,
+              ...pickMediaFields(c),
               sizes: mappedSizes,
             }))
           : mappedSizes.length > 0
@@ -499,6 +509,7 @@ function sanitizeCatalog2Item(item: any, hiddenSet: Set<string>, direct: DirectV
             name: dm.name || "",
             sale_price: dm.sale_price ?? null,
             is_published: true,
+            ...pickMediaFields(dm),
             colors: mappedColors,
           })
         }

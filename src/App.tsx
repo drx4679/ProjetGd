@@ -8,7 +8,7 @@ import ModalShell from './ModalShell'
 const Checkout = lazy(() => import('./Checkout').then(m => ({ default: m.default })))
 import type { PendingPaymentInfo } from './Checkout'
 import { formatMoney, formatPriceRange } from './money'
-import { useProducts, resolveVariantPrice, getAvailableSizesForColor, type Product } from './useProducts'
+import { useProducts, resolveVariantPrice, resolveVariantImage, getProductGalleryImages, getAvailableColorsForModel, getAvailableSizesForColor, type Product } from './useProducts'
 // MedicalNeuralCanvas retiré du rendu (display: none partout) — conservé dans le repo pour réactivation future
 
 const photos = {
@@ -32,7 +32,7 @@ const MEDICAL_PARTNERS = [
   { src: '/partenaires/gdshp.webp', alt: 'GoodDoctor', scale: 3 },
 ]
 
-type CartItem = { productId: string; size: string; color: string; quantity: number; confirmed: boolean }
+type CartItem = { productId: string; model?: string; size: string; color: string; quantity: number; confirmed: boolean }
 
 function getProductObjectPosition(name: string): string | undefined {
   const n = name.toUpperCase()
@@ -77,7 +77,7 @@ function ProductGallery({
   objectPosition,
   priority = false,
 }: {
-  images: { url: string }[]
+  images: { url: string; label?: string }[]
   name: string
   onOpenLightbox: (images: string[], index: number, title: string) => void
   objectPosition?: string
@@ -86,7 +86,9 @@ function ProductGallery({
   const [view, setView] = useState(0)
   const [mainLoaded, setMainLoaded] = useState(false)
   const views = images.length > 0 ? images.map(i => i.url) : [placeholder]
-  const current = views[view] || views[0]
+  const safeView = view < views.length ? view : 0
+  const current = views[safeView] || views[0]
+  const currentLabel = images[safeView]?.label
   const imgRef = useRef<HTMLImageElement>(null)
 
   useEffect(() => {
@@ -101,9 +103,9 @@ function ProductGallery({
       loading={priority ? 'eager' : 'lazy'}
       fetchPriority={priority ? 'high' : 'auto'}
       decoding="async"
-      className={'gallery-main view-' + view}
+      className={'gallery-main view-' + safeView}
       src={current}
-      alt={`${name} — vue ${view + 1}`}
+      alt={currentLabel ? `${name} — ${currentLabel}` : `${name} — vue ${safeView + 1}`}
       onLoad={() => { setMainLoaded(true) }}
       onError={(e) => {
         const target = e.currentTarget
@@ -112,14 +114,22 @@ function ProductGallery({
         }
         setMainLoaded(true)
       }}
-      onClick={() => onOpenLightbox(views, view, name)}
+      onClick={() => onOpenLightbox(views, safeView, name)}
       style={{
         cursor: 'zoom-in',
         ...(objectPosition ? { objectPosition } : {})
       }}
     />
     {views.length > 1 && mainLoaded && <div className="gallery-thumbnails" aria-label={`Vues de ${name}`}>
-      {views.slice(0, 4).map((src, i) => <button key={i} type="button" aria-label={`Vue ${i + 1}`} aria-pressed={view === i} onClick={() => setView(i)}><img loading="lazy" decoding="async" width="30" height="32" src={src} alt="" onError={(e) => { e.currentTarget.src = placeholder }} /><span>Vue {i + 1}</span></button>)}
+      {views.slice(0, 4).map((src, i) => {
+        const lbl = images[i]?.label
+        return (
+          <button key={i} type="button" aria-label={lbl ? `${lbl}` : `Vue ${i + 1}`} title={lbl || `Vue ${i + 1}`} aria-pressed={safeView === i} onClick={() => setView(i)}>
+            <img loading="lazy" decoding="async" width="30" height="32" src={src} alt="" onError={(e) => { e.currentTarget.src = placeholder }} />
+            <span>{lbl || `Vue ${i + 1}`}</span>
+          </button>
+        )
+      })}
     </div>}
   </div>
 }
@@ -323,6 +333,9 @@ export default function App() {
   // ── ÉTAT FICHE DÉTAIL PRODUIT ──
   const [detailProduct, setDetailProduct] = useState<Product | null>(null)
   const [detailImgIdx, setDetailImgIdx] = useState(0)
+  const [detailSelectedModel, setDetailSelectedModel] = useState('')
+  const [detailSelectedColor, setDetailSelectedColor] = useState('')
+  const [detailSelectedSize, setDetailSelectedSize] = useState('')
   const [isDetailImgLight, setIsDetailImgLight] = useState(true)
   const detailTouchStartX = useRef<number | null>(null)
   const detailTouchStartY = useRef<number | null>(null)
@@ -335,8 +348,22 @@ export default function App() {
   const handleOpenDetails = useCallback((product: Product, imgIdx = 0) => {
     setDetailProduct(product)
     setDetailImgIdx(imgIdx)
+    setDetailSelectedModel('')
+    setDetailSelectedColor('')
+    setDetailSelectedSize('')
     setIsDetailImgLight(true)
   }, [])
+
+  const detailGallery = useMemo(() => getProductGalleryImages(detailProduct), [detailProduct])
+
+  const safeDetailIdx = detailGallery.length > 0 ? Math.min(detailImgIdx, detailGallery.length - 1) : 0
+
+  const jumpToVariantImage = useCallback((product: Product, size?: string, color?: string, model?: string) => {
+    const targetUrl = resolveVariantImage(product, size, color, model)
+    if (!targetUrl) return
+    const idx = detailGallery.findIndex(g => g.url === targetUrl)
+    if (idx >= 0) setDetailImgIdx(idx)
+  }, [detailGallery])
 
   // ── OUVERTURE AUTOMATIQUE D'UN ARTICLE VIA LIEN DE PARTAGE (?product=...) ──
   useEffect(() => {
@@ -379,18 +406,31 @@ export default function App() {
       const nextCart = prevCart.map(item => {
         const p = products.find(pr => pr.id === item.productId)
         if (!p) return item
-        let nextColor = item.color
-        if (p.colorsList.length > 0 && !p.colorsList.includes(nextColor)) {
-          nextColor = p.colorsList[0]
+        let nextModel = item.model
+        if (p.modelsList.length > 0) {
+          if (!nextModel || !p.modelsList.includes(nextModel)) {
+            nextModel = p.modelsList.includes(item.size) ? item.size : p.modelsList[0]
+          }
+        } else {
+          nextModel = undefined
         }
-        const allowedSizes = getAvailableSizesForColor(p, nextColor)
+        const allowedColors = getAvailableColorsForModel(p, nextModel)
+        let nextColor = item.color
+        if (allowedColors.length > 0 && !allowedColors.includes(nextColor)) {
+          nextColor = allowedColors[0]
+        } else if (nextModel && allowedColors.length === 0) {
+          nextColor = 'Standard'
+        }
+        const allowedSizes = getAvailableSizesForColor(p, nextColor, nextModel)
         let nextSize = item.size
         if (allowedSizes.length > 0 && !allowedSizes.includes(nextSize)) {
           nextSize = allowedSizes.includes('M') ? 'M' : allowedSizes[0]
+        } else if (nextModel && allowedSizes.length === 0) {
+          nextSize = 'Unique'
         }
-        if (nextColor !== item.color || nextSize !== item.size) {
+        if (nextModel !== item.model || nextColor !== item.color || nextSize !== item.size) {
           changed = true
-          return { ...item, color: nextColor, size: nextSize, confirmed: false }
+          return { ...item, model: nextModel, color: nextColor, size: nextSize, confirmed: false }
         }
         return item
       })
@@ -409,17 +449,17 @@ export default function App() {
   }, [detailProduct])
 
   const handleDetailWheel = useCallback((e: React.WheelEvent) => {
-    if (!detailProduct || detailProduct.images.length <= 1) return
+    if (!detailProduct || detailGallery.length <= 1) return
     const now = Date.now()
     if (now - detailWheelThrottle.current < 250) return
     const delta = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY
     if (Math.abs(delta) > 15) {
       detailWheelThrottle.current = now
-      const tot = detailProduct.images.length
+      const tot = detailGallery.length
       if (delta > 0) setDetailImgIdx(prev => (prev + 1) % tot)
       else setDetailImgIdx(prev => (prev - 1 + tot) % tot)
     }
-  }, [detailProduct])
+  }, [detailProduct, detailGallery.length])
 
   const handleDetailMouseDown = (e: React.MouseEvent) => {
     detailDragStartX.current = e.clientX
@@ -428,7 +468,7 @@ export default function App() {
     if (detailDragStartX.current === null || !detailProduct) return
     const dx = e.clientX - detailDragStartX.current
     detailDragStartX.current = null
-    const tot = detailProduct.images.length
+    const tot = detailGallery.length
     if (Math.abs(dx) > 30 && tot > 1) {
       detailSwipedTime.current = Date.now()
       if (dx < 0) setDetailImgIdx(prev => (prev + 1) % tot)
@@ -444,7 +484,7 @@ export default function App() {
   }
 
   const handleDetailTouchMove = (e: React.TouchEvent) => {
-    if (detailTouchStartX.current === null || !e.touches?.[0] || !detailProduct || detailProduct.images.length <= 1) return
+    if (detailTouchStartX.current === null || !e.touches?.[0] || !detailProduct || detailGallery.length <= 1) return
     const dx = e.touches[0].clientX - detailTouchStartX.current
     const dy = e.touches[0].clientY - (detailTouchStartY.current || 0)
     // Swipe horizontal prioritaire : empêche le scroll vertical du drawer pendant le swipe
@@ -463,7 +503,7 @@ export default function App() {
     const dy = e.changedTouches[0].clientY - (detailTouchStartY.current || 0)
     detailTouchStartX.current = null
     detailTouchStartY.current = null
-    const tot = detailProduct.images.length
+    const tot = detailGallery.length
     if (Math.abs(dx) > 25 && Math.abs(dx) > Math.abs(dy) && tot > 1) {
       detailSwipedTime.current = Date.now()
       if (dx < 0) {
@@ -628,14 +668,24 @@ export default function App() {
     }
   }, [lightbox])
 
-  const addToCart = (product: Product) => {
-    const colors = product.colorsList
-    const defaultColor = colors[0] || 'Standard'
-    const sizes = getAvailableSizesForColor(product, defaultColor)
+  const addToCart = (product: Product, preferred?: { model?: string; size?: string; color?: string }) => {
+    const models = product.modelsList
+    const chosenModel = models.length > 0
+      ? (preferred?.model && models.includes(preferred.model) ? preferred.model : models[0])
+      : undefined
+    const colors = getAvailableColorsForModel(product, chosenModel)
+    const chosenColor = preferred?.color && colors.includes(preferred.color)
+      ? preferred.color
+      : colors[0] || 'Standard'
+    const sizes = getAvailableSizesForColor(product, chosenColor, chosenModel)
+    const chosenSize = preferred?.size && sizes.includes(preferred.size)
+      ? preferred.size
+      : sizes.includes('M') ? 'M' : sizes[0] || 'Unique'
     setCart(items => [...items, {
       productId: product.id,
-      size: sizes.includes('M') ? 'M' : sizes[0] || 'Unique',
-      color: defaultColor,
+      ...(chosenModel ? { model: chosenModel } : {}),
+      size: chosenSize,
+      color: chosenColor,
       quantity: 1,
       confirmed: false,
     }])
@@ -648,9 +698,24 @@ export default function App() {
       const p = products.find(p => p.id === item.productId)
       if (!p) return item
       const next = { ...item, confirmed: false, ...changes, productId: item.productId }
-      const allowedSizes = getAvailableSizesForColor(p, next.color)
+      if (p.modelsList.length > 0) {
+        if (!next.model || !p.modelsList.includes(next.model)) {
+          next.model = p.modelsList[0]
+        }
+      } else {
+        next.model = undefined
+      }
+      const allowedColors = getAvailableColorsForModel(p, next.model)
+      if (allowedColors.length > 0 && !allowedColors.includes(next.color)) {
+        next.color = allowedColors[0]
+      } else if (next.model && allowedColors.length === 0) {
+        next.color = 'Standard'
+      }
+      const allowedSizes = getAvailableSizesForColor(p, next.color, next.model)
       if (allowedSizes.length > 0 && !allowedSizes.includes(next.size)) {
         next.size = allowedSizes.includes('M') ? 'M' : allowedSizes[0]
+      } else if (next.model && allowedSizes.length === 0) {
+        next.size = 'Unique'
       }
       if (!Number.isInteger(next.quantity) || next.quantity < 1 || next.quantity > 99) return item
       return next
@@ -756,7 +821,7 @@ export default function App() {
 
   const subtotal = cart.reduce((sum, item) => {
     const p = products.find(p => p.id === item.productId)
-    return sum + (p ? resolveVariantPrice(p, item.size, item.color) * item.quantity : 0)
+    return sum + (p ? resolveVariantPrice(p, item.size, item.color, item.model) * item.quantity : 0)
   }, 0)
 
   const scrollToSelection = useCallback(() => {
@@ -1148,8 +1213,8 @@ export default function App() {
         </div>)}
       </div> : <>
       <div className="product-grid" aria-live="polite">{(filter === 'Tout' || !filter ? shown : shown.slice(0, visibleCount)).map((p, idx) => <article className="product modern-card" key={p.id} data-product-name={p.name}>
-        <div className="product-image"><ProductGallery images={p.images} name={p.name} onOpenLightbox={handleOpenLightbox} objectPosition={getProductObjectPosition(p.name)} priority={idx < 2}/>{p.promoBadge && <span className="badge promo-badge">{p.promoBadge}</span>}{!p.inStock && <span className="badge out-of-stock-badge">Rupture</span>}{p.isFeatured && p.inStock && !p.promoBadge && <span className="badge">NOTRE SÉLECTION</span>}<button className={'favorite ' + (favorites.includes(p.id) ? 'liked' : '')} aria-label={`Favori : ${p.name}`} aria-pressed={favorites.includes(p.id)} onClick={() => setFavorites(items => items.includes(p.id) ? items.filter(id => id !== p.id) : [...items, p.id])}><Icon name="heart" size={18}/></button></div>
-        <div className="card-body"><span className="card-category">{p.category}</span><div className="product-info"><h3>{p.name}</h3><div className="price-row-container"><div className="price-block">{p.originalPrice && <span className="original-price">{formatMoney(p.originalPrice)}</span>}<b className={p.promoBadge ? 'promo-price' : ''}>{formatPriceRange(p.price, p.maxPrice)}</b></div><button type="button" className="card-share-btn" aria-label={`Partager ${p.name}`} title="Partager cet article" onClick={(e) => { e.stopPropagation(); handleShare(p); }}><Icon name="share" size={15}/></button></div></div><div className="card-options">{p.colorsCount > 0 && <span>{p.colorsCount} coloris</span>}{p.sizesCount > 0 && <span>{p.sizesCount} {p.sizesCount > 1 ? 'tailles' : 'taille'}</span>}{!p.inStock && <span className="stock-out">Indisponible</span>}</div><div className="card-actions"><button className="card-details" onClick={() => handleOpenDetails(p)}>Détails</button><button className="card-add" disabled={!p.inStock} onClick={() => addToCart(p)}><Icon name="bag" size={15}/><span>{p.inStock ? 'Ajouter' : 'Indisponible'}</span></button></div></div>
+        <div className="product-image"><ProductGallery images={getProductGalleryImages(p)} name={p.name} onOpenLightbox={handleOpenLightbox} objectPosition={getProductObjectPosition(p.name)} priority={idx < 2}/>{p.promoBadge && <span className="badge promo-badge">{p.promoBadge}</span>}{!p.inStock && <span className="badge out-of-stock-badge">Rupture</span>}{p.isFeatured && p.inStock && !p.promoBadge && <span className="badge">NOTRE SÉLECTION</span>}<button className={'favorite ' + (favorites.includes(p.id) ? 'liked' : '')} aria-label={`Favori : ${p.name}`} aria-pressed={favorites.includes(p.id)} onClick={() => setFavorites(items => items.includes(p.id) ? items.filter(id => id !== p.id) : [...items, p.id])}><Icon name="heart" size={18}/></button></div>
+        <div className="card-body"><span className="card-category">{p.category}</span><div className="product-info"><h3>{p.name}</h3><div className="price-row-container"><div className="price-block">{p.originalPrice && <span className="original-price">{formatMoney(p.originalPrice)}</span>}<b className={p.promoBadge ? 'promo-price' : ''}>{formatPriceRange(p.price, p.maxPrice)}</b></div><button type="button" className="card-share-btn" aria-label={`Partager ${p.name}`} title="Partager cet article" onClick={(e) => { e.stopPropagation(); handleShare(p); }}><Icon name="share" size={15}/></button></div></div><div className="card-options">{p.modelsList.length > 0 && <span>{p.modelsList.length} {p.modelsList.length > 1 ? 'modèles' : 'modèle'}</span>}{p.colorsCount > 0 && <span>{p.colorsCount} coloris</span>}{p.sizesCount > 0 && <span>{p.sizesCount} {p.sizesCount > 1 ? 'tailles' : 'taille'}</span>}{!p.inStock && <span className="stock-out">Indisponible</span>}</div><div className="card-actions"><button className="card-details" onClick={() => handleOpenDetails(p)}>Détails</button><button className="card-add" disabled={!p.inStock} onClick={() => addToCart(p)}><Icon name="bag" size={15}/><span>{p.inStock ? 'Ajouter' : 'Indisponible'}</span></button></div></div>
       </article>)}</div>
       {filter && filter !== 'Tout' && visibleCount < shown.length && (
         <div className="load-more-container">
@@ -1272,7 +1337,7 @@ export default function App() {
                 fontWeight: 600,
                 display: 'block',
                 marginTop: '10px',
-                fontSize: '12px',
+                fontSize: '13px',
               }}
             >
               {newsletterMessage.text}
@@ -1441,8 +1506,8 @@ export default function App() {
 
           <h2 className="detail-title">{detailProduct.name}</h2>
 
-          {/* Carrousel d'images avec swipe tactile, flèches, zoom et compteur */}
-          {detailProduct.images.length > 0 ? (
+          {/* Carrousel d'images avec swipe tactile, flèches, zoom et compteur (article + variantes) */}
+          {detailGallery.length > 0 ? (
             <div className="detail-images-section">
               <div
                 className={`detail-carousel-container ${isDetailImgLight ? 'theme-light-bg' : 'theme-dark-bg'}`}
@@ -1453,25 +1518,25 @@ export default function App() {
                 onTouchMove={handleDetailTouchMove}
                 onTouchEnd={handleDetailTouchEnd}
                 onTouchCancel={handleDetailTouchCancel}
-                style={{ cursor: detailProduct.images.length > 1 ? 'grab' : 'default' }}
+                style={{ cursor: detailGallery.length > 1 ? 'grab' : 'default' }}
               >
                 <button
                   type="button"
                   className="detail-zoom-trigger"
-                  onClick={() => handleOpenLightbox(detailProduct.images.map(img => img.url), detailImgIdx, detailProduct.name)}
+                  onClick={() => handleOpenLightbox(detailGallery.map(img => img.url), safeDetailIdx, detailProduct.name)}
                   aria-label="Agrandir en plein écran"
                   title="Agrandir en plein écran"
                 >
                   <Icon name="maximize" size={17} />
                 </button>
 
-                {detailProduct.images.length > 1 && (
+                {detailGallery.length > 1 && (
                   <button
                     type="button"
                     className="detail-nav-btn detail-nav-prev"
                     onClick={(e) => {
                       e.stopPropagation()
-                      setDetailImgIdx(prev => (prev - 1 + detailProduct.images.length) % detailProduct.images.length)
+                      setDetailImgIdx(prev => (prev - 1 + detailGallery.length) % detailGallery.length)
                     }}
                     aria-label="Photo précédente"
                     title="Photo précédente"
@@ -1483,8 +1548,8 @@ export default function App() {
                 <img
                   ref={detailImgRef}
                   className="detail-carousel-img"
-                  src={detailProduct.images[detailImgIdx]?.url || detailProduct.images[0]?.url || placeholder}
-                  alt={`${detailProduct.name} - vue ${detailImgIdx + 1}`}
+                  src={detailGallery[safeDetailIdx]?.url || detailGallery[0]?.url || placeholder}
+                  alt={detailGallery[safeDetailIdx]?.label ? `${detailProduct.name} — ${detailGallery[safeDetailIdx].label}` : `${detailProduct.name} - vue ${safeDetailIdx + 1}`}
                   decoding="async"
                   draggable={false}
                   onLoad={e => checkImgBrightness(e.currentTarget, setIsDetailImgLight)}
@@ -1493,18 +1558,24 @@ export default function App() {
                       e.stopPropagation()
                       return
                     }
-                    handleOpenLightbox(detailProduct.images.map(img => img.url), detailImgIdx, detailProduct.name)
+                    handleOpenLightbox(detailGallery.map(img => img.url), safeDetailIdx, detailProduct.name)
                   }}
                   title="Cliquer pour agrandir l'image"
                 />
 
-                {detailProduct.images.length > 1 && (
+                {detailGallery[safeDetailIdx]?.label && (
+                  <div className="detail-variant-caption">
+                    {detailGallery[safeDetailIdx].label}
+                  </div>
+                )}
+
+                {detailGallery.length > 1 && (
                   <button
                     type="button"
                     className="detail-nav-btn detail-nav-next"
                     onClick={(e) => {
                       e.stopPropagation()
-                      setDetailImgIdx(prev => (prev + 1) % detailProduct.images.length)
+                      setDetailImgIdx(prev => (prev + 1) % detailGallery.length)
                     }}
                     aria-label="Photo suivante"
                     title="Photo suivante"
@@ -1513,26 +1584,27 @@ export default function App() {
                   </button>
                 )}
 
-                {detailProduct.images.length > 1 && (
+                {detailGallery.length > 1 && (
                   <div className="detail-badge-counter">
-                    {detailImgIdx + 1} / {detailProduct.images.length}
+                    {safeDetailIdx + 1} / {detailGallery.length}
                   </div>
                 )}
               </div>
 
-              {detailProduct.images.length > 1 && (
+              {detailGallery.length > 1 && (
                 <div ref={thumbsRef} className="detail-thumbs" role="tablist" aria-label="Miniatures photos">
-                  {detailProduct.images.map((img, i) => (
+                  {detailGallery.map((img, i) => (
                     <button
-                      key={i}
+                      key={`${img.url}-${i}`}
                       type="button"
                       role="tab"
-                      aria-selected={i === detailImgIdx}
-                      className={`detail-thumb ${i === detailImgIdx ? 'active' : ''}`}
+                      aria-selected={i === safeDetailIdx}
+                      className={`detail-thumb ${i === safeDetailIdx ? 'active' : ''}`}
                       onClick={() => setDetailImgIdx(i)}
-                      aria-label={`Afficher la photo ${i + 1}`}
+                      aria-label={img.label ? `Afficher ${img.label}` : `Afficher la photo ${i + 1}`}
+                      title={img.label || `Photo ${i + 1}`}
                     >
-                      <img src={img.url} alt={`${detailProduct.name} vue ${i + 1}`} loading="lazy" decoding="async" />
+                      <img src={img.url} alt={img.label ? `${detailProduct.name} — ${img.label}` : `${detailProduct.name} vue ${i + 1}`} loading="lazy" decoding="async" />
                     </button>
                   ))}
                 </div>
@@ -1547,7 +1619,11 @@ export default function App() {
           <div className="detail-price-wrapper">
             <div className="detail-price-row">
               {detailProduct.originalPrice && <span className="original-price">{formatMoney(detailProduct.originalPrice)}</span>}
-              <b className={detailProduct.promoBadge ? 'promo-price' : ''}>{formatPriceRange(detailProduct.price, detailProduct.maxPrice)}</b>
+              <b className={detailProduct.promoBadge ? 'promo-price' : ''}>
+                {(detailSelectedModel || detailSelectedColor || detailSelectedSize)
+                  ? formatMoney(resolveVariantPrice(detailProduct, detailSelectedSize || undefined, detailSelectedColor || undefined, detailSelectedModel || undefined))
+                  : formatPriceRange(detailProduct.price, detailProduct.maxPrice)}
+              </b>
               {detailProduct.promoBadge && <span className="badge promo-badge" style={{ position: 'static' }}>{detailProduct.promoBadge}</span>}
               {!detailProduct.inStock && <span className="badge out-of-stock-badge" style={{ position: 'static' }}>Rupture</span>}
             </div>
@@ -1564,25 +1640,127 @@ export default function App() {
 
           <p className="detail-description">{detailProduct.description}</p>
 
-          {(detailProduct.colorsCount > 0 || detailProduct.sizesCount > 0) && (() => {
-            const byColor = detailProduct.sizesByColor
-            const colorEntries = byColor ? Object.entries(byColor) : []
-            const hasPerColorDiff =
-              colorEntries.length > 1 &&
-              colorEntries.some(([, sz]) => sz.join('|') !== colorEntries[0][1].join('|'))
+          {(detailProduct.modelsList.length > 0 || detailProduct.colorsCount > 0 || detailProduct.sizesCount > 0) && (() => {
+            const activeModel = detailSelectedModel
+            const activeColor = detailSelectedColor
+            const displayedColors = activeModel
+              ? getAvailableColorsForModel(detailProduct, activeModel)
+              : detailProduct.colorsList
+            const displayedSizes = (activeModel || activeColor)
+              ? getAvailableSizesForColor(detailProduct, activeColor || 'Standard', activeModel || undefined)
+              : detailProduct.sizesList
+            const activeModelImg = activeModel
+              ? detailProduct.variantImages?.[`M:${activeModel.trim().toUpperCase()}`] || ''
+              : ''
+            const activeColorImg = activeColor
+              ? (activeModel
+                  ? detailProduct.variantImages?.[`${activeModel.trim().toUpperCase()}|${activeColor.trim().toUpperCase()}`] || ''
+                  : '') || detailProduct.variantImages?.[`C:${activeColor.trim().toUpperCase()}`] || ''
+              : ''
+            const defaultArticleImg = detailProduct.images[0]?.url || ''
             return (
               <div className="detail-variants">
-                {detailProduct.colorsCount > 0 && (
-                  <div>
-                    <b>Coloris ({detailProduct.colorsCount}) :</b> {detailProduct.colorsList.join(', ')}
+                {detailProduct.modelsList.length > 0 && (
+                  <div className="detail-variants-group">
+                    <b>Modèles ({detailProduct.modelsList.length}) :</b>
+                    <div className="detail-variant-chips">
+                      {detailProduct.modelsList.map(mod => {
+                        const modThumb = detailProduct.variantImages?.[`M:${mod.trim().toUpperCase()}`] || ''
+                        const isSelected = detailSelectedModel === mod
+                        return (
+                          <button
+                            key={mod}
+                            type="button"
+                            className={`detail-variant-chip ${isSelected ? 'active' : ''}`}
+                            onClick={() => {
+                              setDetailSelectedModel(mod)
+                              const allowedCols = getAvailableColorsForModel(detailProduct, mod)
+                              const nextCol = allowedCols.includes(detailSelectedColor) ? detailSelectedColor : (allowedCols[0] || '')
+                              if (nextCol !== detailSelectedColor) setDetailSelectedColor(nextCol)
+                              const allowedSz = getAvailableSizesForColor(detailProduct, nextCol || 'Standard', mod)
+                              const nextSz = allowedSz.includes(detailSelectedSize) ? detailSelectedSize : (allowedSz[0] || '')
+                              if (nextSz !== detailSelectedSize) setDetailSelectedSize(nextSz)
+                              jumpToVariantImage(detailProduct, nextSz || undefined, nextCol || undefined, mod)
+                            }}
+                          >
+                            {modThumb && modThumb !== defaultArticleImg && (
+                              <img src={modThumb} alt="" loading="lazy" decoding="async" />
+                            )}
+                            <span>{mod}</span>
+                          </button>
+                        )
+                      })}
+                    </div>
                   </div>
                 )}
-                {detailProduct.sizesCount > 0 && (
-                  <div>
-                    <b>Tailles ({detailProduct.sizesCount}) :</b>{' '}
-                    {hasPerColorDiff
-                      ? colorEntries.map(([col, sz]) => `${col} (${sz.join(', ')})`).join(' · ')
-                      : detailProduct.sizesList.join(', ')}
+                {displayedColors.length > 0 && (
+                  <div className="detail-variants-group">
+                    <b>Coloris ({displayedColors.length}) :</b>
+                    <div className="detail-variant-chips">
+                      {displayedColors.map(col => {
+                        const colThumb = (activeModel
+                          ? detailProduct.variantImages?.[`${activeModel.trim().toUpperCase()}|${col.trim().toUpperCase()}`]
+                          : undefined) || detailProduct.variantImages?.[`C:${col.trim().toUpperCase()}`] || ''
+                        const hasDistinctColThumb = Boolean(
+                          colThumb &&
+                          colThumb !== defaultArticleImg &&
+                          (!activeModelImg || colThumb !== activeModelImg)
+                        )
+                        const isSelected = detailSelectedColor === col
+                        return (
+                          <button
+                            key={col}
+                            type="button"
+                            className={`detail-variant-chip ${isSelected ? 'active' : ''}`}
+                            onClick={() => {
+                              setDetailSelectedColor(col)
+                              const allowed = getAvailableSizesForColor(detailProduct, col, activeModel || undefined)
+                              const nextSz = allowed.includes(detailSelectedSize) ? detailSelectedSize : (allowed[0] || '')
+                              if (nextSz !== detailSelectedSize) setDetailSelectedSize(nextSz)
+                              jumpToVariantImage(detailProduct, nextSz || undefined, col, activeModel || undefined)
+                            }}
+                          >
+                            {hasDistinctColThumb && (
+                              <img src={colThumb} alt="" loading="lazy" decoding="async" />
+                            )}
+                            <span>{col}</span>
+                          </button>
+                        )
+                      })}
+                    </div>
+                  </div>
+                )}
+                {displayedSizes.length > 0 && (
+                  <div className="detail-variants-group">
+                    <b>Tailles ({displayedSizes.length}) :</b>
+                    <div className="detail-variant-chips">
+                      {displayedSizes.map(sz => {
+                        const resolvedSzImg = resolveVariantImage(detailProduct, sz, activeColor || undefined, activeModel || undefined)
+                        const hasDistinctThumb = Boolean(
+                          resolvedSzImg &&
+                          resolvedSzImg !== defaultArticleImg &&
+                          (!activeColorImg || resolvedSzImg !== activeColorImg) &&
+                          (!activeModelImg || resolvedSzImg !== activeModelImg)
+                        )
+                        const isSelected = detailSelectedSize === sz
+                        return (
+                          <button
+                            key={sz}
+                            type="button"
+                            className={`detail-variant-chip ${isSelected ? 'active' : ''}`}
+                            onClick={() => {
+                              setDetailSelectedSize(sz)
+                              jumpToVariantImage(detailProduct, sz, activeColor || undefined, activeModel || undefined)
+                            }}
+                          >
+                            {hasDistinctThumb && (
+                              <img src={resolvedSzImg} alt="" loading="lazy" decoding="async" />
+                            )}
+                            <span>{sz}</span>
+                          </button>
+                        )
+                      })}
+                    </div>
                   </div>
                 )}
               </div>
@@ -1593,7 +1771,14 @@ export default function App() {
             <button
               className="primary detail-add-btn"
               disabled={!detailProduct.inStock}
-              onClick={() => { addToCart(detailProduct); setDetailProduct(null) }}
+              onClick={() => {
+                addToCart(detailProduct, {
+                  model: detailSelectedModel || undefined,
+                  size: detailSelectedSize || undefined,
+                  color: detailSelectedColor || undefined,
+                })
+                setDetailProduct(null)
+              }}
             >
               {detailProduct.inStock ? 'Ajouter au panier' : 'Indisponible'} <Icon name="bag" size={17}/>
             </button>
@@ -1701,7 +1886,8 @@ export default function App() {
               id: item.productId,
               name: p?.name || 'Article',
               quantity: item.quantity,
-              price: p ? resolveVariantPrice(p, item.size, item.color) : 0,
+              price: p ? resolveVariantPrice(p, item.size, item.color, item.model) : 0,
+              variant: item.model || null,
               selectedColor: item.color || null,
               selectedSize: item.size || null,
             }
@@ -1741,15 +1927,56 @@ export default function App() {
             {cart.map((item, i) => {
               const p = products.find(p => p.id === item.productId)
               if (!p) return null
-              const unitPrice = resolveVariantPrice(p, item.size, item.color)
-              const availableSizes = getAvailableSizesForColor(p, item.color)
+              const unitPrice = resolveVariantPrice(p, item.size, item.color, item.model)
+              const fallbackImg = p.images[0]?.url || placeholder
+              const itemImg = resolveVariantImage(p, item.size, item.color, item.model) || fallbackImg
+              const availableColors = getAvailableColorsForModel(p, item.model)
+              const availableSizes = getAvailableSizesForColor(p, item.color, item.model)
+              const variantLabel = [
+                item.model || '',
+                item.color && item.color !== 'Standard' ? item.color : '',
+                item.size && item.size !== 'Unique' ? item.size : '',
+              ].filter(Boolean).join(' · ')
               return (
                 <div className="cart-item" key={i}>
-                  <img src={p.images[0]?.url || placeholder} alt={p.name} loading="lazy" decoding="async" />
+                  <img
+                    key={itemImg}
+                    src={itemImg}
+                    alt={variantLabel ? `${p.name} — ${variantLabel}` : p.name}
+                    loading="lazy"
+                    decoding="async"
+                    onError={e => {
+                      const imgEl = e.currentTarget
+                      if (imgEl.dataset.fallbackApplied === '2') return
+                      if (imgEl.dataset.fallbackApplied !== '1' && itemImg !== fallbackImg) {
+                        imgEl.dataset.fallbackApplied = '1'
+                        imgEl.src = fallbackImg
+                        return
+                      }
+                      imgEl.dataset.fallbackApplied = '2'
+                      imgEl.src = placeholder
+                    }}
+                  />
                   <div className="cart-item-content">
                     <b>{p.name}</b>
                     <p>{formatMoney(unitPrice)} / pièce</p>
                     <div className="variant-fields">
+                      {p.modelsList.length > 0 && (
+                        <label htmlFor={`cart-model-${i}`}>
+                          Modèle ({p.modelsList.length})
+                          <select
+                            id={`cart-model-${i}`}
+                            name={`cart_model_${i}`}
+                            aria-label={`Modèle de ${p.name}, article ${i + 1}`}
+                            value={item.model || p.modelsList[0]}
+                            onChange={e => updateCartItem(i, { model: e.target.value })}
+                          >
+                            {p.modelsList.map(mod => (
+                              <option key={mod}>{mod}</option>
+                            ))}
+                          </select>
+                        </label>
+                      )}
                       <label htmlFor={`cart-size-${i}`}>
                         Taille/Format{availableSizes.length > 0 ? ` (${availableSizes.length})` : ''}
                         <select
@@ -1765,7 +1992,7 @@ export default function App() {
                         </select>
                       </label>
                       <label htmlFor={`cart-color-${i}`}>
-                        Couleur{p.colorsList.length > 0 ? ` (${p.colorsList.length})` : ''}
+                        Couleur{availableColors.length > 0 ? ` (${availableColors.length})` : ''}
                         <select
                           id={`cart-color-${i}`}
                           name={`cart_color_${i}`}
@@ -1773,7 +2000,7 @@ export default function App() {
                           value={item.color}
                           onChange={e => updateCartItem(i, { color: e.target.value })}
                         >
-                          {(p.colorsList.length > 0 ? p.colorsList : ['Standard']).map(color => (
+                          {(availableColors.length > 0 ? availableColors : ['Standard']).map(color => (
                             <option key={color}>{color}</option>
                           ))}
                         </select>
@@ -1823,8 +2050,8 @@ export default function App() {
                       )}
                       <span className="variant-summary" role="status">
                         {item.confirmed
-                          ? `${item.color} · ${item.size} · Quantité : ${item.quantity}`
-                          : 'Choisissez le format, la couleur et la quantité, puis validez.'}
+                          ? [item.model, item.color, item.size].filter(Boolean).join(' · ') + ` · Quantité : ${item.quantity}`
+                          : 'Choisissez les options et la quantité, puis validez.'}
                       </span>
                     </div>
                   </div>

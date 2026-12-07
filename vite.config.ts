@@ -2,6 +2,7 @@ import { defineConfig, loadEnv, type Plugin } from 'vite'
 import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
 import path from 'node:path'
+import { webcrypto } from 'node:crypto'
 
 // Vite config — https://vitejs.dev/config/
 export default defineConfig(({ mode }) => {
@@ -63,6 +64,22 @@ function gdLocalApiPlugin(): Plugin {
         },
       }
 
+      let devKeyPairPromise: Promise<{ pubB64Url: string; privateKey: webcrypto.CryptoKey }> | null = null
+      const getDevKeyPair = () => {
+        if (!devKeyPairPromise) {
+          devKeyPairPromise = (async () => {
+            const kp = await webcrypto.subtle.generateKey(
+              { name: 'RSA-OAEP', modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: 'SHA-256' },
+              false,
+              ['encrypt', 'decrypt']
+            )
+            const spki = Buffer.from(await webcrypto.subtle.exportKey('spki', kp.publicKey)).toString('base64url')
+            return { pubB64Url: spki, privateKey: kp.privateKey }
+          })()
+        }
+        return devKeyPairPromise
+      }
+
       const mountEdgeFunction = (routePath: string, modulePath: string) => {
         server.middlewares.use(routePath, async (req, res, next) => {
           try {
@@ -87,12 +104,74 @@ function gdLocalApiPlugin(): Plugin {
               else if (Array.isArray(v)) headers.set(k, v.join(', '))
             }
 
+            // En dev HTTP sur IP LAN (ex: http://192.168.x.x:8443), window.crypto.subtle est absent côté navigateur.
+            // On déchiffre le JWE côté middleware dev uniquement pour les requêtes fetch() émanant de l'application locale.
+            const reqOrigin = `${proto}://${host}`
+            const secFetchSite = String(req.headers['sec-fetch-site'] || '')
+            const referer = String(req.headers.referer || '')
+            const originHdr = String(req.headers.origin || '')
+            const isSameOriginAppFetch =
+              secFetchSite === 'same-origin' ||
+              originHdr === reqOrigin ||
+              referer.startsWith(`${reqOrigin}/`)
+            const needsHttpDevDecrypt =
+              proto === 'http' &&
+              !headers.has('x-pub-key') &&
+              isSameOriginAppFetch &&
+              (routePath === '/api/products' || routePath === '/api/cashpay-proxy')
+
+            let devKeys: { pubB64Url: string; privateKey: webcrypto.CryptoKey } | null = null
+            if (needsHttpDevDecrypt) {
+              devKeys = await getDevKeyPair()
+              headers.set('x-pub-key', devKeys.pubB64Url)
+            }
+
             const request = new Request(url, {
               method,
               headers,
               body: bodyBuf && bodyBuf.length > 0 ? bodyBuf : undefined,
             })
             const response: Response = await mod.default(request, { ip: req.socket.remoteAddress })
+
+            if (devKeys && response.headers.get('content-type')?.includes('application/json')) {
+              const rawText = await response.text()
+              let outBody = rawText
+              try {
+                const parsed = JSON.parse(rawText)
+                if (parsed?.encrypted && typeof parsed?.jwe === 'string') {
+                  const parts = parsed.jwe.split('.')
+                  if (parts.length === 5) {
+                    const [hdrB64, ekB64, ivB64, ctB64, tagB64] = parts
+                    const cek = await webcrypto.subtle.decrypt(
+                      { name: 'RSA-OAEP' },
+                      devKeys.privateKey,
+                      Buffer.from(ekB64, 'base64url')
+                    )
+                    const aes = await webcrypto.subtle.importKey('raw', cek, { name: 'AES-GCM' }, false, ['decrypt'])
+                    const pt = await webcrypto.subtle.decrypt(
+                      {
+                        name: 'AES-GCM',
+                        iv: Buffer.from(ivB64, 'base64url'),
+                        additionalData: new TextEncoder().encode(hdrB64),
+                        tagLength: 128,
+                      },
+                      aes,
+                      Buffer.concat([Buffer.from(ctB64, 'base64url'), Buffer.from(tagB64, 'base64url')])
+                    )
+                    outBody = Buffer.from(pt).toString('utf8')
+                  }
+                }
+              } catch {
+                // Conserver la réponse brute en cas d'erreur JSON / JWE
+              }
+              res.statusCode = response.status
+              response.headers.forEach((value, key) => {
+                if (key.toLowerCase() !== 'content-length') res.setHeader(key, value)
+              })
+              res.end(outBody)
+              return
+            }
+
             res.statusCode = response.status
             response.headers.forEach((value, key) => res.setHeader(key, value))
             res.end(Buffer.from(await response.arrayBuffer()))

@@ -214,6 +214,111 @@ function checkRateLimit(ip: string, action: string): boolean {
   return entry.count <= maxReqs
 }
 
+const HQ_LAT = 6.193097
+const HQ_LNG = 1.203188
+
+function haversineKm(lat1: number, lng1: number, lat2: number, lng2: number): number {
+  const toRad = (deg: number) => (deg * Math.PI) / 180
+  const dLat = toRad(lat2 - lat1)
+  const dLng = toRad(lng2 - lng1)
+  const a =
+    Math.sin(dLat / 2) ** 2 +
+    Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLng / 2) ** 2
+  return 6371 * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a))
+}
+
+function feeForDistanceKm(distKm: number): number {
+  if (distKm <= 10) return 1000
+  if (distKm <= 15) return 1500
+  if (distKm <= 20) return 2000
+  return 0
+}
+
+async function computeServerDeliveryFee(
+  phone: string,
+  rawLat: unknown,
+  rawLng: unknown,
+  clientDeliveryFee: number
+): Promise<number> {
+  const normalizedPhone = String(phone || "").trim()
+  if (!normalizedPhone.startsWith("+228")) {
+    return 0
+  }
+
+  const lat = Number(rawLat)
+  const lng = Number(rawLng)
+  const hasValidCoords =
+    rawLat !== null &&
+    rawLat !== undefined &&
+    rawLng !== null &&
+    rawLng !== undefined &&
+    Number.isFinite(lat) &&
+    Number.isFinite(lng) &&
+    lat >= -90 &&
+    lat <= 90 &&
+    lng >= -180 &&
+    lng <= 180
+
+  if (!hasValidCoords) {
+    return 1000
+  }
+
+  const straightKm = haversineKm(HQ_LAT, HQ_LNG, lat, lng)
+  if (straightKm > 20) {
+    return 0
+  }
+
+  try {
+    const osrmResp = await fetch(
+      `https://router.project-osrm.org/route/v1/driving/${HQ_LNG},${HQ_LAT};${lng},${lat}?overview=false`,
+      { signal: AbortSignal.timeout(2500) }
+    )
+    if (osrmResp.ok) {
+      const osrmData = await osrmResp.json()
+      const distMeters = Number(osrmData?.routes?.[0]?.distance)
+      if (Number.isFinite(distMeters) && distMeters >= 0) {
+        return feeForDistanceKm(distMeters / 1000)
+      }
+    }
+  } catch {
+    // Repli sur Haversine si OSRM est indisponible
+  }
+
+  const haversineFee = feeForDistanceKm(straightKm)
+  return Math.max(haversineFee, clientDeliveryFee)
+}
+
+type CatalogPriceEntry = {
+  basePrice: number
+  minPrice: number
+  maxPrice: number
+  variantPrices: Record<string, number>
+}
+
+function resolveCatalogItemPrice(
+  entry: CatalogPriceEntry,
+  item: { selectedSize?: string | null; selectedColor?: string | null; variant?: string | null }
+): number | null {
+  const m = String(item.variant || "").trim().toUpperCase()
+  const rawSize = String(item.selectedSize || "").trim().toUpperCase()
+  const s = rawSize && rawSize !== "UNIQUE" ? rawSize : m
+  const c = String(item.selectedColor || "").trim().toUpperCase()
+  const vp = entry.variantPrices
+
+  if (m && c && s && vp[`${m}|${c}|${s}`] > 0) return vp[`${m}|${c}|${s}`]
+  if (m && c && vp[`${m}|${c}`] > 0) return vp[`${m}|${c}`]
+  if (s && c && vp[`${s}|${c}`] > 0) return vp[`${s}|${c}`]
+  if (s && vp[`S:${s}`] > 0) return vp[`S:${s}`]
+  if (c && vp[`C:${c}`] > 0) return vp[`C:${c}`]
+  if (m && vp[`M:${m}`] > 0) return vp[`M:${m}`]
+  if (m && vp[`S:${m}`] > 0) return vp[`S:${m}`]
+
+  if (Object.keys(vp).length > 0 && entry.minPrice < entry.maxPrice) {
+    return null
+  }
+  return entry.basePrice > 0 ? entry.basePrice : entry.minPrice
+}
+
 async function checkDuplicateOrder(
   supabaseUrl: string | undefined,
   supabaseKey: string | undefined,
@@ -444,8 +549,9 @@ export default async (req: Request, context: Context) => {
           })
         }
         if (
-          ownerDigits.length >= 8 &&
-          (callerDigits.length < 8 || callerDigits.slice(-8) !== ownerDigits.slice(-8))
+          ownerDigits.length < 8 ||
+          callerDigits.length < 8 ||
+          callerDigits.slice(-8) !== ownerDigits.slice(-8)
         ) {
           return new Response(JSON.stringify({ error: "Non autorisé : le numéro ne correspond pas à la commande" }), {
             status: 403,
@@ -486,143 +592,256 @@ export default async (req: Request, context: Context) => {
           }
         })
 
-        if (supabaseUrl && supabaseKey) {
-          try {
-            const [cat2Res, pubRes] = await Promise.all([
-              fetch(`${supabaseUrl}/rest/v1/rpc/get_catalog2_articles`, {
-                method: "POST",
-                headers: {
-                  apikey: supabaseKey,
-                  Authorization: `Bearer ${supabaseKey}`,
-                  "Content-Type": "application/json",
-                },
-                body: "{}",
-                signal: AbortSignal.timeout(6000),
-              }).catch(() => null),
-              fetch(`${supabaseUrl}/rest/v1/rpc/get_public_products`, {
-                method: "POST",
-                headers: {
-                  apikey: supabaseKey,
-                  Authorization: `Bearer ${supabaseKey}`,
-                  "Content-Type": "application/json",
-                },
-                body: "{}",
-                signal: AbortSignal.timeout(6000),
-              }).catch(() => null),
-            ])
+        if (!supabaseUrl || !supabaseKey) {
+          return new Response(
+            JSON.stringify({ error: "Configuration serveur manquante pour la vérification des prix." }),
+            { status: 503, headers: secHeaders }
+          )
+        }
 
-            const priceMap = new Map<string, { min: number; max: number }>()
-            if (cat2Res?.ok) {
-              const cat2 = await cat2Res.json()
-              if (Array.isArray(cat2)) {
-                for (const row of cat2) {
-                  const applyPromo = (p: number): number => {
-                    if (row.promotion_type && Number(row.promotion_value) > 0 && p > 0) {
-                      if (row.promotion_type === "percent") {
-                        return Math.round(p * (1 - Number(row.promotion_value) / 100))
-                      } else if (row.promotion_type === "amount") {
-                        return Math.max(0, p - Number(row.promotion_value))
+        const baseSbHeaders = {
+          apikey: supabaseKey,
+          Authorization: `Bearer ${supabaseKey}`,
+          "Content-Type": "application/json",
+        }
+        const c2Headers = {
+          apikey: supabaseKey,
+          Authorization: `Bearer ${supabaseKey}`,
+          "Accept-Profile": "catalog2",
+        }
+
+        let cat2Ok = false
+        let pubOk = false
+        const priceMap = new Map<string, CatalogPriceEntry>()
+
+        try {
+          const [cat2Res, pubRes, artModelsRes, artColorsRes, artSizesRes] = await Promise.all([
+            fetch(`${supabaseUrl}/rest/v1/rpc/get_catalog2_articles`, {
+              method: "POST",
+              headers: baseSbHeaders,
+              body: "{}",
+              signal: AbortSignal.timeout(6000),
+            }).catch(() => null),
+            fetch(`${supabaseUrl}/rest/v1/rpc/get_public_products`, {
+              method: "POST",
+              headers: baseSbHeaders,
+              body: "{}",
+              signal: AbortSignal.timeout(6000),
+            }).catch(() => null),
+            fetch(`${supabaseUrl}/rest/v1/article_models?deleted_at=is.null&is_published=neq.false&select=id,article_id,name,sale_price`, {
+              headers: c2Headers,
+              signal: AbortSignal.timeout(5000),
+            }).catch(() => null),
+            fetch(`${supabaseUrl}/rest/v1/article_colors?deleted_at=is.null&is_published=neq.false&select=id,article_id,name,sale_price`, {
+              headers: c2Headers,
+              signal: AbortSignal.timeout(5000),
+            }).catch(() => null),
+            fetch(`${supabaseUrl}/rest/v1/article_sizes?deleted_at=is.null&is_published=neq.false&select=id,article_id,name,sale_price`, {
+              headers: c2Headers,
+              signal: AbortSignal.timeout(5000),
+            }).catch(() => null),
+          ])
+
+          const groupByArticle = (rows: any[]): Map<number, any[]> => {
+            const m = new Map<number, any[]>()
+            for (const r of rows) {
+              const aid = Number(r?.article_id)
+              if (!Number.isFinite(aid)) continue
+              const list = m.get(aid) || []
+              list.push(r)
+              m.set(aid, list)
+            }
+            return m
+          }
+
+          const directModels = artModelsRes?.ok ? groupByArticle(await artModelsRes.json().catch(() => [])) : new Map<number, any[]>()
+          const directColors = artColorsRes?.ok ? groupByArticle(await artColorsRes.json().catch(() => [])) : new Map<number, any[]>()
+          const directSizes = artSizesRes?.ok ? groupByArticle(await artSizesRes.json().catch(() => [])) : new Map<number, any[]>()
+
+          if (cat2Res?.ok) {
+            cat2Ok = true
+            const cat2 = await cat2Res.json()
+            if (Array.isArray(cat2)) {
+              for (const row of cat2) {
+                const applyPromo = (p: number): number => {
+                  if (row.promotion_type && Number(row.promotion_value) > 0 && p > 0) {
+                    if (row.promotion_type === "percent") {
+                      return Math.round(p * (1 - Number(row.promotion_value) / 100))
+                    } else if (row.promotion_type === "amount") {
+                      return Math.max(0, p - Number(row.promotion_value))
+                    }
+                  }
+                  return p
+                }
+
+                const rawBase = Number(row.price || row.unit_price || 0)
+                const basePrice = rawBase > 0 ? applyPromo(rawBase) : 0
+                const variantPrices: Record<string, number> = {}
+                const collectedPrices: number[] = []
+                const rawModels = Array.isArray(row.models) ? row.models : []
+                const rawId = row._original_id || row.id
+                const articleId = Number(rawId)
+
+                let modelsToInspect = rawModels
+                if (rawModels.length === 0 && Number.isFinite(articleId)) {
+                  const dm = directModels.get(articleId) || []
+                  const dc = directColors.get(articleId) || []
+                  const ds = directSizes.get(articleId) || []
+                  if (dm.length > 0 || dc.length > 0 || ds.length > 0) {
+                    const mappedColors =
+                      dc.length > 0
+                        ? dc.map((c: any) => ({ ...c, sizes: ds }))
+                        : ds.length > 0
+                        ? [{ name: "Standard", sale_price: null, sizes: ds }]
+                        : []
+                    modelsToInspect =
+                      dm.length > 0
+                        ? dm.map((m: any) => ({ ...m, colors: mappedColors }))
+                        : [{ name: "Standard", sale_price: null, colors: mappedColors }]
+                  }
+                }
+
+                if (!basePrice && modelsToInspect.length > 0) {
+                  for (const m of modelsToInspect) {
+                    if (!m || m.is_published === false) continue
+                    const mName = typeof m?.name === "string" ? m.name.trim().toUpperCase() : ""
+                    const mPrice = Number(m?.sale_price) > 0 ? applyPromo(Number(m.sale_price)) : 0
+                    if (mPrice > 0) {
+                      collectedPrices.push(mPrice)
+                      if (mName) {
+                        variantPrices[`S:${mName}`] = mPrice
+                        variantPrices[`M:${mName}`] = mPrice
                       }
                     }
-                    return p
-                  }
-                  const basePrice = Number(row.price || row.unit_price || 0)
-                  let minP = basePrice > 0 ? applyPromo(basePrice) : 0
-                  let maxP = minP
-                  if (!basePrice && Array.isArray(row.models) && row.models.length > 0) {
-                    const varPrices: number[] = []
-                    for (const m of row.models) {
-                      if (Number(m?.sale_price) > 0) varPrices.push(applyPromo(Number(m.sale_price)))
-                      for (const c of m?.colors || []) {
-                        if (Number(c?.sale_price) > 0) varPrices.push(applyPromo(Number(c.sale_price)))
-                        for (const s of c?.sizes || []) {
-                          if (Number(s?.sale_price) > 0) varPrices.push(applyPromo(Number(s.sale_price)))
+                    for (const c of m?.colors || []) {
+                      if (!c || c.is_published === false) continue
+                      const cName = typeof c?.name === "string" ? c.name.trim().toUpperCase() : ""
+                      const cPrice = Number(c?.sale_price) > 0 ? applyPromo(Number(c.sale_price)) : mPrice
+                      if (Number(c?.sale_price) > 0) {
+                        collectedPrices.push(cPrice)
+                      }
+                      if (cPrice > 0 && cName) {
+                        variantPrices[`C:${cName}`] = cPrice
+                        if (mName) variantPrices[`${mName}|${cName}`] = cPrice
+                      }
+                      for (const s of c?.sizes || []) {
+                        if (!s || s.is_published === false) continue
+                        const sName = typeof s?.name === "string" ? s.name.trim().toUpperCase() : ""
+                        const sPrice = Number(s?.sale_price) > 0 ? applyPromo(Number(s.sale_price)) : cPrice
+                        if (Number(s?.sale_price) > 0) {
+                          collectedPrices.push(sPrice)
+                        }
+                        if (sPrice > 0 && sName) {
+                          variantPrices[`S:${sName}`] = sPrice
+                          if (cName) variantPrices[`${sName}|${cName}`] = sPrice
+                          if (mName && cName) variantPrices[`${mName}|${cName}|${sName}`] = sPrice
                         }
                       }
                     }
-                    if (varPrices.length > 0) {
-                      minP = Math.min(...varPrices)
-                      maxP = Math.max(...varPrices)
-                    }
+                  }
+                }
+
+                const minP = basePrice > 0 ? basePrice : collectedPrices.length > 0 ? Math.min(...collectedPrices) : 0
+                const maxP = basePrice > 0 ? basePrice : collectedPrices.length > 0 ? Math.max(...collectedPrices) : 0
+                if (minP > 0) {
+                  const entry: CatalogPriceEntry = {
+                    basePrice: minP,
+                    minPrice: minP,
+                    maxPrice: maxP,
+                    variantPrices,
                   }
                   const name = String(row.title || row.name || "").trim().toLowerCase()
-                  const rawId = row._original_id || row.id
-                  if (minP > 0) {
-                    if (name) priceMap.set(name, { min: minP, max: maxP })
-                    if (rawId !== undefined) priceMap.set(`c2-${String(rawId).toLowerCase()}`, { min: minP, max: maxP })
-                  }
+                  if (name) priceMap.set(name, entry)
+                  if (rawId !== undefined) priceMap.set(`c2-${String(rawId).toLowerCase()}`, entry)
                 }
               }
             }
-            if (pubRes?.ok) {
-              const pub = await pubRes.json()
-              if (Array.isArray(pub)) {
-                for (const row of pub) {
-                  let price = Number(row.price || 0)
-                  if (row.promo_price && Number(row.promo_price) > 0 && Number(row.promo_price) < price) {
-                    price = Number(row.promo_price)
-                  } else if (row.promotion_type && Number(row.promotion_value) > 0 && price > 0) {
-                    if (row.promotion_type === "percent") {
-                      price = Math.round(price * (1 - Number(row.promotion_value) / 100))
-                    } else if (row.promotion_type === "amount") {
-                      price = Math.max(0, price - Number(row.promotion_value))
-                    }
-                  }
-                  const name = String(row.name || row.title || "").trim().toLowerCase()
-                  const rawId = row.id
-                  if (price > 0) {
-                    if (name) priceMap.set(name, { min: price, max: price })
-                    if (rawId !== undefined) priceMap.set(`pb-${String(rawId).toLowerCase()}`, { min: price, max: price })
-                  }
-                }
-              }
-            }
-
-            if (priceMap.size > 0) {
-              let serverItemsTotal = 0
-              let allFound = true
-              for (const item of payload.items) {
-                const itemId = String(item?.id || "").trim().toLowerCase()
-                const itemName = String(item?.name || "").trim().toLowerCase()
-                const range = (itemId && priceMap.get(itemId)) ?? priceMap.get(itemName)
-                if (range !== undefined) {
-                  const qty = Math.min(99, Math.max(1, Math.round(Number(item.quantity) || 1)))
-                  const clientItemPrice = Math.round(Number(item.price) || 0)
-                  const finalItemPrice =
-                    clientItemPrice >= range.min && clientItemPrice <= range.max
-                      ? clientItemPrice
-                      : range.min
-                  item.price = finalItemPrice
-                  item.quantity = qty
-                  serverItemsTotal += finalItemPrice * qty
-                } else {
-                  allFound = false
-                  break
-                }
-              }
-              if (!allFound) {
-                return new Response(
-                  JSON.stringify({ error: "Un ou plusieurs articles du panier sont introuvables ou invalides." }),
-                  { status: 400, headers: secHeaders }
-                )
-              }
-              if (serverItemsTotal > 0) {
-                const clientDeliveryFee =
-                  typeof payload.delivery_fee === "number" && payload.delivery_fee > 0
-                    ? Math.round(payload.delivery_fee)
-                    : 0
-                const minSubtotalWithDelivery = serverItemsTotal + clientDeliveryFee
-                const minOperatorFee = Math.round(minSubtotalWithDelivery * 0.015)
-                const minExpectedTotal = minSubtotalWithDelivery + minOperatorFee
-                if (verifiedAmount < minExpectedTotal) {
-                  verifiedAmount = minExpectedTotal
-                }
-              }
-            }
-          } catch {
-            // Repli sur verifiedAmount en cas d'indisponibilité temporaire du RPC catalogue
           }
+
+          if (pubRes?.ok) {
+            pubOk = true
+            const pub = await pubRes.json()
+            if (Array.isArray(pub)) {
+              for (const row of pub) {
+                let price = Number(row.price || 0)
+                if (row.promo_price && Number(row.promo_price) > 0 && Number(row.promo_price) < price) {
+                  price = Number(row.promo_price)
+                } else if (row.promotion_type && Number(row.promotion_value) > 0 && price > 0) {
+                  if (row.promotion_type === "percent") {
+                    price = Math.round(price * (1 - Number(row.promotion_value) / 100))
+                  } else if (row.promotion_type === "amount") {
+                    price = Math.max(0, price - Number(row.promotion_value))
+                  }
+                }
+                const name = String(row.name || row.title || "").trim().toLowerCase()
+                const rawId = row.id
+                if (price > 0) {
+                  const entry: CatalogPriceEntry = {
+                    basePrice: price,
+                    minPrice: price,
+                    maxPrice: price,
+                    variantPrices: {},
+                  }
+                  if (name) priceMap.set(name, entry)
+                  if (rawId !== undefined) priceMap.set(`pb-${String(rawId).toLowerCase()}`, entry)
+                }
+              }
+            }
+          }
+        } catch {
+          return new Response(
+            JSON.stringify({ error: "Service catalogue momentanément indisponible. Veuillez réessayer." }),
+            { status: 503, headers: secHeaders }
+          )
         }
+
+        if ((!cat2Ok && !pubOk) || priceMap.size === 0) {
+          return new Response(
+            JSON.stringify({ error: "Service catalogue momentanément indisponible. Veuillez réessayer." }),
+            { status: 503, headers: secHeaders }
+          )
+        }
+
+        let serverItemsTotal = 0
+        for (const item of payload.items) {
+          const itemId = String(item?.id || "").trim().toLowerCase()
+          const itemName = String(item?.name || "").trim().toLowerCase()
+          const entry = (itemId && priceMap.get(itemId)) ?? priceMap.get(itemName)
+          if (!entry) {
+            return new Response(
+              JSON.stringify({ error: "Un ou plusieurs articles du panier sont introuvables ou invalides." }),
+              { status: 400, headers: secHeaders }
+            )
+          }
+          const resolvedPrice = resolveCatalogItemPrice(entry, item)
+          if (resolvedPrice === null || resolvedPrice <= 0) {
+            return new Response(
+              JSON.stringify({ error: "Variante d'article invalide ou manquante dans le panier." }),
+              { status: 400, headers: secHeaders }
+            )
+          }
+          const qty = Math.min(99, Math.max(1, Math.round(Number(item.quantity) || 1)))
+          item.price = resolvedPrice
+          item.quantity = qty
+          serverItemsTotal += resolvedPrice * qty
+        }
+
+        const clientDeliveryFee =
+          typeof payload.delivery_fee === "number" && payload.delivery_fee > 0
+            ? Math.round(payload.delivery_fee)
+            : 0
+        const serverDeliveryFee = await computeServerDeliveryFee(
+          String(client?.phone || ""),
+          payload.delivery_lat,
+          payload.delivery_lng,
+          clientDeliveryFee
+        )
+        payload.delivery_fee = serverDeliveryFee
+
+        const expectedSubtotalWithDelivery = serverItemsTotal + serverDeliveryFee
+        const expectedOperatorFee = Math.round(expectedSubtotalWithDelivery * 0.015)
+        const expectedTotal = expectedSubtotalWithDelivery + expectedOperatorFee
+        verifiedAmount = Math.max(verifiedAmount, expectedTotal)
       }
 
       // Déterminer l'URL de redirection après paiement (privilégie le domaine HTTPS courant)
@@ -905,7 +1124,7 @@ export default async (req: Request, context: Context) => {
     }
 
     // ══════════════════════════════════════════════════════════════
-    // ACTION 3 : SUIVI DE COMMANDES (par téléphone et/ou référence)
+    // ACTION 3 : SUIVI DE COMMANDES (référence requise ; PII réservées si téléphone concordant)
     // ══════════════════════════════════════════════════════════════
     if (action === "track_orders") {
       if (!supabaseUrl || !supabaseKey) {
@@ -919,13 +1138,12 @@ export default async (req: Request, context: Context) => {
       const rawRef = String(body?.orderRef || body?.orderNumber || "").trim()
 
       const digitsOnly = rawPhone.replace(/\D/g, "")
-      // On retire également '_' pour empêcher qu'il agisse comme joker SQL dans ILIKE
       const cleanRef = rawRef.replace(/[^a-zA-Z0-9\-]/g, "")
 
-      if (digitsOnly.length < 8 && cleanRef.length < 8) {
+      if (cleanRef.length < 8) {
         return new Response(
           JSON.stringify({
-            error: "Veuillez renseigner un numéro de téléphone valide (au moins 8 chiffres) ou une référence de commande complète.",
+            error: "Veuillez renseigner votre référence de commande (ex : GDS-...) pour consulter le suivi.",
           }),
           { status: 400, headers: secHeaders }
         )
@@ -960,18 +1178,8 @@ export default async (req: Request, context: Context) => {
         "delivered_at",
       ].join(",")
 
-      let queryUrl = `${supabaseUrl}/rest/v1/orders?select=${selectCols}&order=created_at.desc&limit=25`
-
-      const last8 = digitsOnly.length >= 8 ? digitsOnly.slice(-8) : ""
-      if (cleanRef.length >= 8 && last8.length === 8) {
-        const encRef = encodeURIComponent(cleanRef)
-        queryUrl += `&or=(order_number.ilike.${encRef},merchant_reference.ilike.${encRef},cashpay_order_ref.ilike.${encRef})&customer_phone=ilike.*${encodeURIComponent(last8)}*`
-      } else if (cleanRef.length >= 8) {
-        const encRef = encodeURIComponent(cleanRef)
-        queryUrl += `&or=(order_number.ilike.${encRef},merchant_reference.ilike.${encRef},cashpay_order_ref.ilike.${encRef})`
-      } else {
-        queryUrl += `&customer_phone=ilike.*${encodeURIComponent(last8)}*`
-      }
+      const encRef = encodeURIComponent(cleanRef)
+      const queryUrl = `${supabaseUrl}/rest/v1/orders?select=${selectCols}&or=(order_number.ilike.${encRef},merchant_reference.ilike.${encRef},cashpay_order_ref.ilike.${encRef})&order=created_at.desc&limit=5`
 
       const sbResp = await fetch(queryUrl, {
         headers: {
@@ -991,22 +1199,43 @@ export default async (req: Request, context: Context) => {
       const rows = await sbResp.json()
       const rawOrders = Array.isArray(rows) ? rows : []
 
-      // Si la recherche est faite uniquement par référence (sans le téléphone client),
-      // masquer partiellement le numéro de téléphone pour protéger les données personnelles (RGPD / PII).
-      const orders =
-        last8.length === 8
-          ? rawOrders
-          : rawOrders.map((o: any) => {
-              const ph = String(o?.customer_phone || "").trim()
-              const maskedPhone =
-                ph.length > 6
-                  ? `${ph.slice(0, 4)} •••• ${ph.slice(-2)}`
-                  : ph
-              return {
-                ...o,
-                customer_phone: maskedPhone,
-              }
-            })
+      const last8 = digitsOnly.length >= 8 ? digitsOnly.slice(-8) : ""
+      const phoneMatches = (orderPhone: unknown): boolean => {
+        if (last8.length !== 8) return false
+        const dbDigits = String(orderPhone || "").replace(/\D/g, "")
+        if (dbDigits.length < 8) return false
+        if (dbDigits.slice(-8) !== last8) return false
+        if (digitsOnly.length >= 10 && dbDigits.length >= 10) {
+          return dbDigits === digitsOnly
+        }
+        return true
+      }
+
+      // Les PII (nom, téléphone, adresse, articles, montants, lien de paiement) ne sont renvoyées
+      // que si le numéro de téléphone fourni correspond exactement à la commande.
+      // Sans téléphone concordant, seul le statut logistique anonymisé est retourné.
+      const orders = rawOrders.map((o: any) => {
+        if (phoneMatches(o?.customer_phone)) {
+          return { ...o, pii_restricted: false }
+        }
+        return {
+          id: o.id,
+          order_number: o.order_number,
+          merchant_reference: o.merchant_reference,
+          currency: o.currency,
+          status: o.status,
+          payment_status: o.payment_status,
+          is_processing: o.is_processing,
+          is_shipped: o.is_shipped,
+          is_delivered: o.is_delivered,
+          created_at: o.created_at,
+          updated_at: o.updated_at,
+          paid_at: o.paid_at,
+          shipped_at: o.shipped_at,
+          delivered_at: o.delivered_at,
+          pii_restricted: true,
+        }
+      })
 
       return await buildJweResponse({ orders }, 200, secHeaders, req.headers.get("x-pub-key"))
     }

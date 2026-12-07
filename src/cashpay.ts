@@ -12,6 +12,7 @@ export type CashPayOrderItem = {
   name: string
   quantity: number
   price: number
+  variant?: string | null
   selectedColor?: string | null
   selectedSize?: string | null
 }
@@ -203,6 +204,7 @@ export type TrackedOrder = {
   delivery_lng?: number | null
   delivery_latitude?: number | null
   delivery_longitude?: number | null
+  pii_restricted?: boolean
 }
 
 /**

@@ -7,7 +7,11 @@ export type Product = {
   price: number
   maxPrice?: number | null
   variantPrices?: Record<string, number>
+  variantImages?: Record<string, string>
+  variantImageLists?: Record<string, string[]>
   sizesByColor?: Record<string, string[]>
+  colorsByModel?: Record<string, string[]>
+  sizesByModelColor?: Record<string, string[]>
   originalPrice: number | null
   promoBadge: string | null
   category: string
@@ -16,13 +20,36 @@ export type Product = {
   isFeatured: boolean
   variantColors: string | null
   variantSizes: string | null
+  modelsList: string[]
   sizesList: string[]
   colorsList: string[]
   sizesCount: number
   colorsCount: number
 }
 
-export function getAvailableSizesForColor(product: Product, color?: string): string[] {
+export function getAvailableColorsForModel(product: Product, model?: string): string[] {
+  if (model && product.colorsByModel) {
+    const trimmed = model.trim()
+    if (Object.prototype.hasOwnProperty.call(product.colorsByModel, trimmed)) {
+      return product.colorsByModel[trimmed]
+    }
+    const matchKey = Object.keys(product.colorsByModel).find(
+      k => k.toLowerCase() === trimmed.toLowerCase()
+    )
+    if (matchKey) return product.colorsByModel[matchKey]
+  }
+  return product.colorsList
+}
+
+export function getAvailableSizesForColor(product: Product, color?: string, model?: string): string[] {
+  if (model && product.sizesByModelColor) {
+    const mKey = model.trim().toUpperCase()
+    const cKey = (color || 'Standard').trim().toUpperCase()
+    const fullKey = `${mKey}|${cKey}`
+    if (Object.prototype.hasOwnProperty.call(product.sizesByModelColor, fullKey)) {
+      return product.sizesByModelColor[fullKey]
+    }
+  }
   if (color && product.sizesByColor) {
     const trimmed = color.trim()
     if (product.sizesByColor[trimmed]?.length) return product.sizesByColor[trimmed]
@@ -34,15 +61,114 @@ export function getAvailableSizesForColor(product: Product, color?: string): str
   return product.sizesList
 }
 
-export function resolveVariantPrice(product: Product, size?: string, color?: string): number {
+export function resolveVariantPrice(product: Product, size?: string, color?: string, model?: string): number {
   const map = product.variantPrices
   if (!map) return product.price
+  const m = (model || '').trim().toUpperCase()
   const s = (size || '').trim().toUpperCase()
   const c = (color || '').trim().toUpperCase()
+  if (m && c && s && map[`${m}|${c}|${s}`] > 0) return map[`${m}|${c}|${s}`]
+  if (m && c && map[`${m}|${c}`] > 0) return map[`${m}|${c}`]
   if (s && c && map[`${s}|${c}`] > 0) return map[`${s}|${c}`]
   if (s && map[`S:${s}`] > 0) return map[`S:${s}`]
   if (c && map[`C:${c}`] > 0) return map[`C:${c}`]
+  if (m && map[`M:${m}`] > 0) return map[`M:${m}`]
+  if (m && map[`S:${m}`] > 0) return map[`S:${m}`]
   return product.price
+}
+
+export function resolveVariantImage(product: Product, size?: string, color?: string, model?: string): string {
+  const fallback = product.images[0]?.url || ''
+  const map = product.variantImages
+  if (!map) return fallback
+  const m = (model || '').trim().toUpperCase()
+  const s = (size || '').trim().toUpperCase()
+  const c = (color || '').trim().toUpperCase()
+  if (m && c && s && map[`${m}|${c}|${s}`]) return map[`${m}|${c}|${s}`]
+  if (m && c && c !== 'STANDARD' && map[`${m}|${c}`]) return map[`${m}|${c}`]
+  if (s && c && c !== 'STANDARD' && map[`${s}|${c}`]) return map[`${s}|${c}`]
+  if (c && c !== 'STANDARD' && map[`C:${c}`]) return map[`C:${c}`]
+  if (s && s !== 'UNIQUE' && map[`S:${s}`]) return map[`S:${s}`]
+  if (m && (map[`M:${m}`] || map[`S:${m}`])) return map[`M:${m}`] || map[`S:${m}`]
+  return fallback
+}
+
+export function getProductGalleryImages(product: Product | null | undefined): Array<{ url: string; label?: string }> {
+  if (!product) return []
+  const list: Array<{ url: string; label?: string }> = []
+  const seen = new Set<string>()
+  const pushImg = (rawUrl?: string | null, label?: string) => {
+    const u = (rawUrl || '').trim()
+    if (!u || seen.has(u)) return
+    seen.add(u)
+    list.push({ url: u, label })
+  }
+
+  for (const img of product.images) {
+    pushImg(img.url)
+  }
+
+  const pushKey = (key: string, label: string) => {
+    const urls = product.variantImageLists?.[key]
+    if (urls && urls.length > 0) {
+      for (const u of urls) pushImg(u, label)
+      return
+    }
+    const single = product.variantImages?.[key]
+    if (single) pushImg(single, label)
+  }
+
+  for (const mod of product.modelsList || []) {
+    const mKey = mod.trim().toUpperCase()
+    pushKey(`M:${mKey}`, mod)
+    for (const col of getAvailableColorsForModel(product, mod)) {
+      const cKey = col.trim().toUpperCase()
+      pushKey(`${mKey}|${cKey}`, `${mod} · ${col}`)
+      for (const sz of getAvailableSizesForColor(product, col, mod)) {
+        pushKey(`${mKey}|${cKey}|${sz.trim().toUpperCase()}`, `${mod} · ${col} · ${sz}`)
+      }
+    }
+    for (const sz of getAvailableSizesForColor(product, 'Standard', mod)) {
+      pushKey(`${mKey}|STANDARD|${sz.trim().toUpperCase()}`, `${mod} · ${sz}`)
+    }
+  }
+  for (const col of product.colorsList) {
+    const cKey = col.trim().toUpperCase()
+    pushKey(`C:${cKey}`, col)
+    for (const sz of getAvailableSizesForColor(product, col)) {
+      pushKey(`${sz.trim().toUpperCase()}|${cKey}`, `${col} · ${sz}`)
+    }
+  }
+  for (const sz of product.sizesList) {
+    pushKey(`S:${sz.trim().toUpperCase()}`, sz)
+  }
+  for (const [k, urls] of Object.entries(product.variantImageLists || {})) {
+    const label = k.replace(/^(S:|C:|M:)/, '').replace(/\|/g, ' · ')
+    for (const u of urls) pushImg(u, label)
+  }
+  for (const [k, u] of Object.entries(product.variantImages || {})) {
+    const label = k.replace(/^(S:|C:|M:)/, '').replace(/\|/g, ' · ')
+    pushImg(u, label)
+  }
+  return list
+}
+
+function pickVariantImages(node: any): string[] {
+  if (!node || typeof node !== 'object') return []
+  const urls: string[] = []
+  const seen = new Set<string>()
+  const add = (raw: unknown) => {
+    const clean = sanitizeImageUrl(raw)
+    if (clean?.url && !seen.has(clean.url)) {
+      seen.add(clean.url)
+      urls.push(clean.url)
+    }
+  }
+  if (Array.isArray(node.images)) {
+    for (const raw of node.images) add(raw)
+  }
+  if (node.image_url) add(node.image_url)
+  return urls
 }
 
 function sanitizeImageUrl(raw: unknown): { url: string } | null {
@@ -80,11 +206,13 @@ function inferCategory(name: string, rawCategory: string | null | undefined): st
 }
 
 function enrichProduct(
-  base: Omit<Product, 'sizesList' | 'colorsList' | 'sizesCount' | 'colorsCount'> & {
+  base: Omit<Product, 'modelsList' | 'sizesList' | 'colorsList' | 'sizesCount' | 'colorsCount'> & {
+    modelsList?: string[]
     sizesCount?: number
     colorsCount?: number
   }
 ): Product {
+  const modelsList = Array.isArray(base.modelsList) ? base.modelsList : []
   let sizesList = base.variantSizes
     ? Array.from(new Set(base.variantSizes.split(', ').map(s => s.trim()).filter(Boolean)))
     : []
@@ -93,14 +221,18 @@ function enrichProduct(
     : []
   const sizesCount = typeof base.sizesCount === 'number' ? base.sizesCount : sizesList.length
   const colorsCount = typeof base.colorsCount === 'number' ? base.colorsCount : colorsList.length
-  return { ...base, sizesList, colorsList, sizesCount, colorsCount }
+  return { ...base, modelsList, sizesList, colorsList, sizesCount, colorsCount }
 }
 
 function transformCatalog2Product(item: any): Product {
   let price = item.price || 0
   let maxPrice: number | null = null
   const variantPrices: Record<string, number> = {}
+  const variantImages: Record<string, string> = {}
+  const variantImageLists: Record<string, string[]> = {}
   const sizesByColor: Record<string, string[]> = {}
+  const colorsByModel: Record<string, string[]> = {}
+  const sizesByModelColor: Record<string, string[]> = {}
 
   const applyPromo = (p: number): number => {
     if (item.promotion_type && item.promotion_value > 0 && p > 0) {
@@ -141,7 +273,10 @@ function transformCatalog2Product(item: any): Product {
       const mPrice = m?.sale_price > 0 ? applyPromo(Number(m.sale_price)) : 0
       if (mPrice > 0) {
         collectedPrices.push(mPrice)
-        if (mName) variantPrices[`S:${mName}`] = mPrice
+        if (mName) {
+          variantPrices[`S:${mName}`] = mPrice
+          variantPrices[`M:${mName}`] = mPrice
+        }
       }
       for (const c of m?.colors || []) {
         const cName = typeof c?.name === 'string' ? c.name.trim().toUpperCase() : ''
@@ -162,6 +297,7 @@ function transformCatalog2Product(item: any): Product {
           if (sPrice > 0 && sName) {
             variantPrices[`S:${sName}`] = sPrice
             if (cName) variantPrices[`${sName}|${cName}`] = sPrice
+            if (mName && cName) variantPrices[`${mName}|${cName}|${sName}`] = sPrice
           }
         }
       }
@@ -201,17 +337,75 @@ function transformCatalog2Product(item: any): Product {
   const name = item.name || 'Article sans nom'
   const category = inferCategory(name, item.category)
 
+  const addVariantImgList = (key: string, urls: string[], overwrite = true) => {
+    if (urls.length === 0) return
+    if (overwrite || !variantImages[key]) {
+      variantImages[key] = urls[0]
+      variantImageLists[key] = urls
+    }
+  }
+
   for (const m of publishedModels) {
+    const mNameRaw = typeof m?.name === 'string' ? m.name.trim() : ''
+    const mName = mNameRaw.toUpperCase()
+    const isRealModel = Boolean(mName && mName !== 'STANDARD' && mName !== 'SANS')
+    const mImgs = pickVariantImages(m)
+    if (mImgs.length > 0 && isRealModel) {
+      addVariantImgList(`M:${mName}`, mImgs)
+      addVariantImgList(`S:${mName}`, mImgs)
+    }
+    const modelColorList: string[] = []
     for (const c of m?.colors || []) {
-      const cName = typeof c?.name === 'string' ? c.name.trim() : ''
-      if (!cName || cName.toLowerCase() === 'standard') continue
+      const cNameRaw = typeof c?.name === 'string' ? c.name.trim() : ''
+      const cName = cNameRaw.toUpperCase()
+      const isRealColor = Boolean(cName && cName !== 'STANDARD')
+      const cOwnImgs = pickVariantImages(c)
+      const cImgs = cOwnImgs.length > 0 ? cOwnImgs : mImgs
+
+      if (cImgs.length > 0 && isRealColor) {
+        addVariantImgList(`C:${cName}`, cImgs, cOwnImgs.length > 0)
+        if (isRealModel) {
+          addVariantImgList(`${mName}|${cName}`, cImgs)
+        }
+      }
+
+      if (isRealColor && !modelColorList.includes(cNameRaw)) {
+        modelColorList.push(cNameRaw)
+      }
+
       const cSizes = (c.sizes || [])
         .map((s: any) => (typeof s?.name === 'string' ? s.name.trim() : ''))
         .filter(Boolean) as string[]
-      if (cSizes.length > 0) {
-        const prev = sizesByColor[cName] || []
-        sizesByColor[cName] = Array.from(new Set([...prev, ...cSizes]))
+
+      if (isRealModel) {
+        const mcKey = `${mName}|${isRealColor ? cName : 'STANDARD'}`
+        const prevMc = sizesByModelColor[mcKey] || []
+        sizesByModelColor[mcKey] = Array.from(new Set([...prevMc, ...cSizes]))
       }
+
+      if (isRealColor && cSizes.length > 0) {
+        const prev = sizesByColor[cNameRaw] || []
+        sizesByColor[cNameRaw] = Array.from(new Set([...prev, ...cSizes]))
+      }
+
+      for (const s of c?.sizes || []) {
+        const sName = typeof s?.name === 'string' ? s.name.trim().toUpperCase() : ''
+        if (!sName) continue
+        const sOwnImgs = pickVariantImages(s)
+        const sImgs = sOwnImgs.length > 0 ? sOwnImgs : cImgs
+        if (sImgs.length === 0) continue
+        if (isRealModel) {
+          addVariantImgList(`${mName}|${isRealColor ? cName : 'STANDARD'}|${sName}`, sImgs)
+        }
+        if (isRealColor) {
+          addVariantImgList(`${sName}|${cName}`, sImgs)
+        } else {
+          addVariantImgList(`S:${sName}`, sImgs, sOwnImgs.length > 0)
+        }
+      }
+    }
+    if (isRealModel) {
+      colorsByModel[mNameRaw] = modelColorList
     }
   }
 
@@ -230,8 +424,13 @@ function transformCatalog2Product(item: any): Product {
   const modelColors = Array.from(new Set(allColorNames))
   const colorSizes = Array.from(new Set(allColorSizes))
   const nonStandardModels = Array.from(new Set(allNonStandardModels))
-  const combinedSizes = colorSizes.length > 0 ? colorSizes : nonStandardModels
-  const sizesCount = allColorSizes.length > 0 ? allColorSizes.length : allNonStandardModels.length
+  const isPureSizeModels =
+    colorSizes.length === 0 &&
+    nonStandardModels.length > 0 &&
+    nonStandardModels.every(n => /^(XXS|XS|S|M|L|XL|XXL|XXXL|[2-5]XL)$/i.test(n.trim()))
+  const hasSeparateModelAxis = nonStandardModels.length > 0 && !isPureSizeModels
+  const combinedSizes = colorSizes.length > 0 ? colorSizes : (isPureSizeModels ? nonStandardModels : [])
+  const sizesCount = allColorSizes.length > 0 ? allColorSizes.length : (isPureSizeModels ? allNonStandardModels.length : 0)
   const colorsCount = allColorNames.length
 
   return enrichProduct({
@@ -241,7 +440,11 @@ function transformCatalog2Product(item: any): Product {
     price,
     maxPrice,
     variantPrices: Object.keys(variantPrices).length > 0 ? variantPrices : undefined,
+    variantImages: Object.keys(variantImages).length > 0 ? variantImages : undefined,
+    variantImageLists: Object.keys(variantImageLists).length > 0 ? variantImageLists : undefined,
     sizesByColor: Object.keys(sizesByColor).length > 0 ? sizesByColor : undefined,
+    colorsByModel: hasSeparateModelAxis && Object.keys(colorsByModel).length > 0 ? colorsByModel : undefined,
+    sizesByModelColor: hasSeparateModelAxis && Object.keys(sizesByModelColor).length > 0 ? sizesByModelColor : undefined,
     originalPrice,
     promoBadge,
     category,
@@ -250,6 +453,7 @@ function transformCatalog2Product(item: any): Product {
     isFeatured: item.is_featured || false,
     variantColors: modelColors.join(', ') || null,
     variantSizes: combinedSizes.join(', ') || null,
+    modelsList: hasSeparateModelAxis ? nonStandardModels : [],
     sizesCount,
     colorsCount,
   })
@@ -319,6 +523,7 @@ function getInitialCache(): { products: Product[]; categories: string[]; ageMs: 
         .map((p: any) => {
           const sizesList = Array.isArray(p.sizesList) ? p.sizesList.map((s: any) => String(s).slice(0, 40)) : []
           const colorsList = Array.isArray(p.colorsList) ? p.colorsList.map((c: any) => String(c).slice(0, 40)) : []
+          const modelsList = Array.isArray(p.modelsList) ? p.modelsList.map((m: any) => String(m).slice(0, 80)) : []
           return {
             ...p,
             name: String(p.name).replace(/[<>]/g, '').slice(0, 200),
@@ -326,10 +531,32 @@ function getInitialCache(): { products: Product[]; categories: string[]; ageMs: 
             price: Math.round(Number(p.price)),
             maxPrice: Number.isFinite(Number(p.maxPrice)) && Number(p.maxPrice) > Number(p.price) ? Math.round(Number(p.maxPrice)) : null,
             variantPrices: p.variantPrices && typeof p.variantPrices === 'object' ? p.variantPrices : undefined,
+            variantImages: p.variantImages && typeof p.variantImages === 'object'
+              ? Object.fromEntries(
+                  Object.entries(p.variantImages)
+                    .map(([k, v]) => [k, sanitizeImageUrl(v)?.url || ''])
+                    .filter(([, v]) => Boolean(v))
+                )
+              : undefined,
+            variantImageLists: p.variantImageLists && typeof p.variantImageLists === 'object'
+              ? Object.fromEntries(
+                  Object.entries(p.variantImageLists)
+                    .map(([k, arr]) => [
+                      k,
+                      Array.isArray(arr)
+                        ? arr.map(sanitizeImageUrl).filter((x: { url: string } | null): x is { url: string } => Boolean(x)).map(x => x.url)
+                        : [],
+                    ])
+                    .filter(([, arr]) => (arr as string[]).length > 0)
+                )
+              : undefined,
             sizesByColor: p.sizesByColor && typeof p.sizesByColor === 'object' ? p.sizesByColor : undefined,
+            colorsByModel: p.colorsByModel && typeof p.colorsByModel === 'object' ? p.colorsByModel : undefined,
+            sizesByModelColor: p.sizesByModelColor && typeof p.sizesByModelColor === 'object' ? p.sizesByModelColor : undefined,
             images: Array.isArray(p.images)
               ? p.images.map(sanitizeImageUrl).filter((x: { url: string } | null): x is { url: string } => Boolean(x))
               : [],
+            modelsList,
             sizesList,
             colorsList,
             sizesCount: Number.isFinite(Number(p.sizesCount)) ? Number(p.sizesCount) : sizesList.length,
