@@ -134,6 +134,147 @@ function ProductGallery({
   </div>
 }
 
+function VariantCheckIcon({ size = 13, className = '' }: { size?: number; className?: string }) {
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 16 16"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2.3"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      className={className}
+      aria-hidden="true"
+    >
+      <path d="M3.2 8.4 6.5 11.7 12.8 4.6" />
+    </svg>
+  )
+}
+
+function VariantSelect({
+  id,
+  label,
+  value,
+  options,
+  ariaLabel,
+  optionThumbs,
+  onChange,
+}: {
+  id: string
+  label: string
+  value: string
+  options: string[]
+  ariaLabel: string
+  optionThumbs?: Record<string, string>
+  onChange: (value: string) => void
+}) {
+  const [open, setOpen] = useState(false)
+  const rootRef = useRef<HTMLDivElement>(null)
+  const safeOptions = options.length > 0 ? options : [value]
+  const selectedValue = safeOptions.includes(value) ? value : safeOptions[0]
+  const selectedThumb = optionThumbs?.[selectedValue]
+
+  useEffect(() => {
+    if (!open) return
+    const handlePointerDown = (e: PointerEvent) => {
+      if (rootRef.current && !rootRef.current.contains(e.target as Node)) {
+        setOpen(false)
+      }
+    }
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setOpen(false)
+    }
+    document.addEventListener('pointerdown', handlePointerDown)
+    document.addEventListener('keydown', handleKeyDown)
+    return () => {
+      document.removeEventListener('pointerdown', handlePointerDown)
+      document.removeEventListener('keydown', handleKeyDown)
+    }
+  }, [open])
+
+  return (
+    <div className={`variant-field${open ? ' is-open' : ''}`} ref={rootRef}>
+      <label htmlFor={id} className="variant-field-label">{label}</label>
+      <div className="variant-select">
+        <button
+          id={id}
+          type="button"
+          className="variant-select-trigger"
+          aria-label={ariaLabel}
+          aria-haspopup="listbox"
+          aria-expanded={open}
+          onClick={() => setOpen(o => !o)}
+        >
+          <span className="variant-select-trigger-check" aria-hidden="true">
+            <VariantCheckIcon size={11} />
+          </span>
+          {selectedThumb && (
+            <img
+              className="variant-select-thumb"
+              src={selectedThumb}
+              alt=""
+              loading="lazy"
+              decoding="async"
+            />
+          )}
+          <span className="variant-select-value">{selectedValue}</span>
+          <svg
+            className="variant-select-chevron"
+            width="12"
+            height="12"
+            viewBox="0 0 16 16"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.8"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            aria-hidden="true"
+          >
+            <path d="m4 6 4 4 4-4" />
+          </svg>
+        </button>
+        {open && (
+          <div className="variant-select-menu" role="listbox" aria-label={ariaLabel}>
+            {safeOptions.map(opt => {
+              const isSelected = opt === selectedValue
+              const thumb = optionThumbs?.[opt]
+              return (
+                <button
+                  key={opt}
+                  type="button"
+                  role="option"
+                  aria-selected={isSelected}
+                  className={`variant-select-option${isSelected ? ' selected' : ''}`}
+                  onClick={() => {
+                    setOpen(false)
+                    if (opt !== value) onChange(opt)
+                  }}
+                >
+                  <span className="variant-select-option-check" aria-hidden="true">
+                    {isSelected ? <VariantCheckIcon size={12} /> : null}
+                  </span>
+                  {thumb && (
+                    <img
+                      className="variant-select-thumb"
+                      src={thumb}
+                      alt=""
+                      loading="lazy"
+                      decoding="async"
+                    />
+                  )}
+                  <span className="variant-select-option-label">{opt}</span>
+                </button>
+              )
+            })}
+          </div>
+        )}
+      </div>
+    </div>
+  )
+}
+
 function Icon({ name, size = 22 }: { name: string; size?: number }) {
   return <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{name === 'search' ? <><circle cx="10.8" cy="10.8" r="6.8"/><path d="m16 16 4.5 4.5"/></> : name === 'bag' ? <><path d="M5 7h14l1 14H4L5 7Z"/><path d="M8 8V6a4 4 0 0 1 8 0v2"/></> : name === 'heart' ? <path d="m20.8 4.6 0 0a5.5 5.5 0 0 0-7.8 0L12 5.7l-1.1-1.1a5.5 5.5 0 0 0-7.8 7.8L12 21l8.8-8.6a5.5 5.5 0 0 0 0-7.8Z"/> : name === 'user' ? <><circle cx="12" cy="7" r="4"/><path d="M4 21v-2a8 8 0 0 1 16 0v2"/></> : name === 'truck' ? <><path d="M2 5h12v12H2zM14 9h4l4 4v4h-8"/><circle cx="6" cy="18" r="2"/><circle cx="18" cy="18" r="2"/></> : name === 'return' ? <><path d="M4 10a8 8 0 1 1 1 9M4 4v6h6"/></> : name === 'lock' ? <><rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V6a4 4 0 0 1 8 0v4"/></> : name === 'close' ? <><path d="M18 6 6 18"/><path d="m6 6 12 12"/></> : name === 'maximize' ? <><path d="M15 3h6v6m0-6L14 10M9 21H3v-6m0 6 7-7"/></> : name === 'arrowLeft' ? <path d="M20 12H4m6-6-6 6 6 6"/> : name === 'arrowRight' ? <path d="M4 12h16m-6-6 6 6-6 6"/> : name === 'plus' ? <path d="M12 5v14m-7-7h14"/> : name === 'share' ? <><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><line x1="8.59" y1="13.51" x2="15.42" y2="17.49"/><line x1="15.41" y1="6.51" x2="8.59" y2="10.49"/></> : <path d="M4 12h16m-6-6 6 6-6 6"/>}</svg>
 }
@@ -1687,6 +1828,11 @@ export default function App() {
                               <img src={modThumb} alt="" loading="lazy" decoding="async" />
                             )}
                             <span>{mod}</span>
+                            {isSelected && (
+                              <span className="detail-variant-chip-check" aria-hidden="true">
+                                <VariantCheckIcon size={10} />
+                              </span>
+                            )}
                           </button>
                         )
                       })}
@@ -1724,6 +1870,11 @@ export default function App() {
                               <img src={colThumb} alt="" loading="lazy" decoding="async" />
                             )}
                             <span>{col}</span>
+                            {isSelected && (
+                              <span className="detail-variant-chip-check" aria-hidden="true">
+                                <VariantCheckIcon size={10} />
+                              </span>
+                            )}
                           </button>
                         )
                       })}
@@ -1757,6 +1908,11 @@ export default function App() {
                               <img src={resolvedSzImg} alt="" loading="lazy" decoding="async" />
                             )}
                             <span>{sz}</span>
+                            {isSelected && (
+                              <span className="detail-variant-chip-check" aria-hidden="true">
+                                <VariantCheckIcon size={10} />
+                              </span>
+                            )}
                           </button>
                         )
                       })}
@@ -1932,6 +2088,31 @@ export default function App() {
               const itemImg = resolveVariantImage(p, item.size, item.color, item.model) || fallbackImg
               const availableColors = getAvailableColorsForModel(p, item.model)
               const availableSizes = getAvailableSizesForColor(p, item.color, item.model)
+              const sizeOptions = availableSizes.length > 0 ? availableSizes : ['Unique']
+              const colorOptions = availableColors.length > 0 ? availableColors : ['Standard']
+              const activeModelImg = item.model ? p.variantImages?.[`M:${item.model.trim().toUpperCase()}`] || '' : ''
+              const modelThumbs: Record<string, string> = {}
+              for (const mod of p.modelsList) {
+                const thumb = p.variantImages?.[`M:${mod.trim().toUpperCase()}`] || ''
+                if (thumb && thumb !== fallbackImg) modelThumbs[mod] = thumb
+              }
+              const colorThumbs: Record<string, string> = {}
+              for (const col of colorOptions) {
+                const thumb = (item.model
+                  ? p.variantImages?.[`${item.model.trim().toUpperCase()}|${col.trim().toUpperCase()}`]
+                  : undefined) || p.variantImages?.[`C:${col.trim().toUpperCase()}`] || ''
+                if (thumb && thumb !== fallbackImg && (!activeModelImg || thumb !== activeModelImg)) {
+                  colorThumbs[col] = thumb
+                }
+              }
+              const sizeThumbs: Record<string, string> = {}
+              for (const sz of sizeOptions) {
+                const thumb = resolveVariantImage(p, sz, item.color, item.model)
+                const activeColorImg = item.color ? (colorThumbs[item.color] || p.variantImages?.[`C:${item.color.trim().toUpperCase()}`] || '') : ''
+                if (thumb && thumb !== fallbackImg && (!activeModelImg || thumb !== activeModelImg) && (!activeColorImg || thumb !== activeColorImg)) {
+                  sizeThumbs[sz] = thumb
+                }
+              }
               const variantLabel = [
                 item.model || '',
                 item.color && item.color !== 'Standard' ? item.color : '',
@@ -1962,49 +2143,34 @@ export default function App() {
                     <p>{formatMoney(unitPrice)} / pièce</p>
                     <div className="variant-fields">
                       {p.modelsList.length > 0 && (
-                        <label htmlFor={`cart-model-${i}`}>
-                          Modèle ({p.modelsList.length})
-                          <select
-                            id={`cart-model-${i}`}
-                            name={`cart_model_${i}`}
-                            aria-label={`Modèle de ${p.name}, article ${i + 1}`}
-                            value={item.model || p.modelsList[0]}
-                            onChange={e => updateCartItem(i, { model: e.target.value })}
-                          >
-                            {p.modelsList.map(mod => (
-                              <option key={mod}>{mod}</option>
-                            ))}
-                          </select>
-                        </label>
+                        <VariantSelect
+                          id={`cart-model-${i}`}
+                          label={`Modèle (${p.modelsList.length})`}
+                          value={item.model || p.modelsList[0]}
+                          options={p.modelsList}
+                          optionThumbs={modelThumbs}
+                          ariaLabel={`Modèle de ${p.name}, article ${i + 1}`}
+                          onChange={val => updateCartItem(i, { model: val })}
+                        />
                       )}
-                      <label htmlFor={`cart-size-${i}`}>
-                        Taille/Format{availableSizes.length > 0 ? ` (${availableSizes.length})` : ''}
-                        <select
-                          id={`cart-size-${i}`}
-                          name={`cart_size_${i}`}
-                          aria-label={`Format de ${p.name}, article ${i + 1}`}
-                          value={item.size}
-                          onChange={e => updateCartItem(i, { size: e.target.value })}
-                        >
-                          {(availableSizes.length > 0 ? availableSizes : ['Unique']).map(size => (
-                            <option key={size}>{size}</option>
-                          ))}
-                        </select>
-                      </label>
-                      <label htmlFor={`cart-color-${i}`}>
-                        Couleur{availableColors.length > 0 ? ` (${availableColors.length})` : ''}
-                        <select
-                          id={`cart-color-${i}`}
-                          name={`cart_color_${i}`}
-                          aria-label={`Couleur de ${p.name}, article ${i + 1}`}
-                          value={item.color}
-                          onChange={e => updateCartItem(i, { color: e.target.value })}
-                        >
-                          {(availableColors.length > 0 ? availableColors : ['Standard']).map(color => (
-                            <option key={color}>{color}</option>
-                          ))}
-                        </select>
-                      </label>
+                      <VariantSelect
+                        id={`cart-size-${i}`}
+                        label={`Taille/Format${availableSizes.length > 0 ? ` (${availableSizes.length})` : ''}`}
+                        value={item.size}
+                        options={sizeOptions}
+                        optionThumbs={sizeThumbs}
+                        ariaLabel={`Format de ${p.name}, article ${i + 1}`}
+                        onChange={val => updateCartItem(i, { size: val })}
+                      />
+                      <VariantSelect
+                        id={`cart-color-${i}`}
+                        label={`Couleur${availableColors.length > 0 ? ` (${availableColors.length})` : ''}`}
+                        value={item.color}
+                        options={colorOptions}
+                        optionThumbs={colorThumbs}
+                        ariaLabel={`Couleur de ${p.name}, article ${i + 1}`}
+                        onChange={val => updateCartItem(i, { color: val })}
+                      />
                     </div>
                     <div className="cart-item-bottom">
                       <div className="quantity-control">

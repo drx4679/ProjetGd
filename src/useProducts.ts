@@ -205,6 +205,27 @@ function inferCategory(name: string, rawCategory: string | null | undefined): st
   return 'Général'
 }
 
+const CLOTHING_SIZE_ORDER: Record<string, number> = {
+  XXXS: 1, XXS: 2, XS: 3, S: 4, M: 5, L: 6,
+  XL: 7, XXL: 8, '2XL': 8, XXXL: 9, '3XL': 9, '4XL': 10, '5XL': 11, '6XL': 12,
+}
+
+function sortVariantLabels(items: string[], treatAsSizes = false): string[] {
+  const unique = Array.from(new Set(items.map(s => s.trim()).filter(Boolean)))
+  if (unique.length <= 1) return unique
+  if (treatAsSizes && unique.every(s => Object.prototype.hasOwnProperty.call(CLOTHING_SIZE_ORDER, s.toUpperCase()))) {
+    return unique.sort((a, b) => CLOTHING_SIZE_ORDER[a.toUpperCase()] - CLOTHING_SIZE_ORDER[b.toUpperCase()])
+  }
+  return unique.sort((a, b) => a.localeCompare(b, 'fr', { sensitivity: 'base', numeric: true }))
+}
+
+function sortVariantRecord(record: Record<string, string[]> | undefined, treatAsSizes = false): Record<string, string[]> | undefined {
+  if (!record || typeof record !== 'object') return undefined
+  return Object.fromEntries(
+    Object.entries(record).map(([k, v]) => [k, Array.isArray(v) ? sortVariantLabels(v.map(String), treatAsSizes) : []])
+  )
+}
+
 function enrichProduct(
   base: Omit<Product, 'modelsList' | 'sizesList' | 'colorsList' | 'sizesCount' | 'colorsCount'> & {
     modelsList?: string[]
@@ -212,12 +233,12 @@ function enrichProduct(
     colorsCount?: number
   }
 ): Product {
-  const modelsList = Array.isArray(base.modelsList) ? base.modelsList : []
-  let sizesList = base.variantSizes
-    ? Array.from(new Set(base.variantSizes.split(', ').map(s => s.trim()).filter(Boolean)))
+  const modelsList = sortVariantLabels(Array.isArray(base.modelsList) ? base.modelsList : [])
+  const sizesList = base.variantSizes
+    ? sortVariantLabels(base.variantSizes.split(', '), true)
     : []
-  let colorsList = base.variantColors
-    ? Array.from(new Set(base.variantColors.split(', ').map(c => c.trim()).filter(c => c && c.toLowerCase() !== 'standard')))
+  const colorsList = base.variantColors
+    ? sortVariantLabels(base.variantColors.split(', ').filter(c => c.trim().toLowerCase() !== 'standard'))
     : []
   const sizesCount = typeof base.sizesCount === 'number' ? base.sizesCount : sizesList.length
   const colorsCount = typeof base.colorsCount === 'number' ? base.colorsCount : colorsList.length
@@ -442,9 +463,9 @@ function transformCatalog2Product(item: any): Product {
     variantPrices: Object.keys(variantPrices).length > 0 ? variantPrices : undefined,
     variantImages: Object.keys(variantImages).length > 0 ? variantImages : undefined,
     variantImageLists: Object.keys(variantImageLists).length > 0 ? variantImageLists : undefined,
-    sizesByColor: Object.keys(sizesByColor).length > 0 ? sizesByColor : undefined,
-    colorsByModel: hasSeparateModelAxis && Object.keys(colorsByModel).length > 0 ? colorsByModel : undefined,
-    sizesByModelColor: hasSeparateModelAxis && Object.keys(sizesByModelColor).length > 0 ? sizesByModelColor : undefined,
+    sizesByColor: Object.keys(sizesByColor).length > 0 ? sortVariantRecord(sizesByColor, true) : undefined,
+    colorsByModel: hasSeparateModelAxis && Object.keys(colorsByModel).length > 0 ? sortVariantRecord(colorsByModel, false) : undefined,
+    sizesByModelColor: hasSeparateModelAxis && Object.keys(sizesByModelColor).length > 0 ? sortVariantRecord(sizesByModelColor, true) : undefined,
     originalPrice,
     promoBadge,
     category,
@@ -521,9 +542,9 @@ function getInitialCache(): { products: Product[]; categories: string[]; ageMs: 
       const sanitized: Product[] = data
         .filter((p: any) => p && typeof p.id === 'string' && typeof p.name === 'string' && Number.isFinite(Number(p.price)) && Number(p.price) >= 0)
         .map((p: any) => {
-          const sizesList = Array.isArray(p.sizesList) ? p.sizesList.map((s: any) => String(s).slice(0, 40)) : []
-          const colorsList = Array.isArray(p.colorsList) ? p.colorsList.map((c: any) => String(c).slice(0, 40)) : []
-          const modelsList = Array.isArray(p.modelsList) ? p.modelsList.map((m: any) => String(m).slice(0, 80)) : []
+          const sizesList = sortVariantLabels(Array.isArray(p.sizesList) ? p.sizesList.map((s: any) => String(s).slice(0, 40)) : [], true)
+          const colorsList = sortVariantLabels(Array.isArray(p.colorsList) ? p.colorsList.map((c: any) => String(c).slice(0, 40)) : [], false)
+          const modelsList = sortVariantLabels(Array.isArray(p.modelsList) ? p.modelsList.map((m: any) => String(m).slice(0, 80)) : [], false)
           return {
             ...p,
             name: String(p.name).replace(/[<>]/g, '').slice(0, 200),
@@ -550,9 +571,9 @@ function getInitialCache(): { products: Product[]; categories: string[]; ageMs: 
                     .filter(([, arr]) => (arr as string[]).length > 0)
                 )
               : undefined,
-            sizesByColor: p.sizesByColor && typeof p.sizesByColor === 'object' ? p.sizesByColor : undefined,
-            colorsByModel: p.colorsByModel && typeof p.colorsByModel === 'object' ? p.colorsByModel : undefined,
-            sizesByModelColor: p.sizesByModelColor && typeof p.sizesByModelColor === 'object' ? p.sizesByModelColor : undefined,
+            sizesByColor: sortVariantRecord(p.sizesByColor, true),
+            colorsByModel: sortVariantRecord(p.colorsByModel, false),
+            sizesByModelColor: sortVariantRecord(p.sizesByModelColor, true),
             images: Array.isArray(p.images)
               ? p.images.map(sanitizeImageUrl).filter((x: { url: string } | null): x is { url: string } => Boolean(x))
               : [],
