@@ -138,7 +138,7 @@ export async function handleOgPreview(request: Request, env: Env): Promise<Respo
     // 2. Si non trouvé dans le snapshot, interroger Supabase
     if (!product) {
       try {
-        const supabaseUrl = (env.SUPABASE_URL || "").replace(/\/+$/, "")
+        const supabaseUrl = (env.SUPABASE_URL || env.VITE_SUPABASE_URL || "").replace(/\/+$/, "")
         const supabaseKey = env.SUPABASE_SERVICE_ROLE_KEY
 
         if (supabaseUrl && supabaseKey) {

@@ -418,7 +418,7 @@ export async function handleProducts(
     })
   }
 
-  const supabaseUrl = (env.SUPABASE_URL || "").replace(/\/+$/, "")
+  const supabaseUrl = (env.SUPABASE_URL || env.VITE_SUPABASE_URL || "").replace(/\/+$/, "")
   const supabaseKey = env.SUPABASE_SERVICE_ROLE_KEY
 
   if (!supabaseUrl || !supabaseKey || !/^https:\/\/[a-z0-9-]+\.supabase\.co$/.test(supabaseUrl)) {
