@@ -50,9 +50,9 @@ function createTimeout(ms = 20000) {
 async function parseErrorMessage(response: Response): Promise<string> {
   try {
     const data = await response.json()
-    return data.error || data.message || `Erreur ${response.status}`
+    return data.error || data.message || 'Impossible de finaliser la requête de paiement. Veuillez réessayer.'
   } catch {
-    return `Erreur serveur (${response.status})`
+    return 'Le service de paiement est momentanément indisponible. Veuillez réessayer.'
   }
 }
 

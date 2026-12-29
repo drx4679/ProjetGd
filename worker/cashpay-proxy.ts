@@ -315,6 +315,7 @@ export async function handleCashpayProxy(req: Request, env: Env): Promise<Respon
         }
         if (client.firstname) client.firstname = String(client.firstname).replace(/[<>]/g, "").trim().substring(0, 100)
         if (client.lastname) client.lastname = String(client.lastname).replace(/[<>]/g, "").trim().substring(0, 100)
+        if (!client.lastname) client.lastname = client.firstname || "Client"
         if (client.address1) client.address1 = String(client.address1).replace(/[<>]/g, "").trim().substring(0, 300)
         if (client.city) client.city = String(client.city).replace(/[<>]/g, "").trim().substring(0, 80)
         if (client.country) client.country = String(client.country).replace(/[<>]/g, "").trim().substring(0, 80)
@@ -704,17 +705,19 @@ export async function handleCashpayProxy(req: Request, env: Env): Promise<Respon
         cashpayData = JSON.parse(responseText)
       } catch {
         if (!cpResponse.ok) {
+          console.error("[CashPay Proxy Worker] /orders non-JSON error status:", cpResponse.status)
           return new Response(
-            JSON.stringify({ error: `Service de paiement momentanément indisponible (HTTP ${cpResponse.status}).` }),
+            JSON.stringify({ error: "Service de paiement momentanément indisponible. Veuillez réessayer dans un instant." }),
             { status: cpResponse.status, headers: secHeaders }
           )
         }
       }
 
       if (!cpResponse.ok) {
+        console.error("[CashPay Proxy Worker] /orders rejected with status:", cpResponse.status)
         return new Response(
           JSON.stringify({
-            error: `Impossible d'initialiser le paiement CashPay (HTTP ${cpResponse.status}). Veuillez vérifier vos informations et réessayer.`,
+            error: "Impossible d'initialiser le paiement CashPay. Veuillez vérifier vos informations et réessayer.",
           }),
           { status: cpResponse.status, headers: secHeaders }
         )

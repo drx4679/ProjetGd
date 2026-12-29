@@ -211,7 +211,7 @@ export default function Checkout({
     // Séparation nom / prénom
     const nameParts = clientName.trim().split(/\s+/)
     const firstname = nameParts[0] || 'Client'
-    const lastname = nameParts.slice(1).join(' ') || ''
+    const lastname = nameParts.slice(1).join(' ') || firstname
 
     const countryMeta = COUNTRY_CODES.find(c => c.value === phoneCountryCode)
     const countryName = countryMeta?.country || 'Togo'

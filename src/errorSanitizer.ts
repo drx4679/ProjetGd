@@ -36,8 +36,18 @@ export function sanitizeUserErrorMessage(
     'anonymous',
   ]
 
-  const lower = raw.toLowerCase()
-  const isTechnical = technicalKeywords.some(kw => lower.includes(kw))
+  const cleaned = raw
+    .replace(/\(\s*HTTP\s*\d{3}\s*\)/gi, '')
+    .replace(/\s+([.,;!?])/g, '$1')
+    .replace(/\s{2,}/g, ' ')
+    .trim()
+  if (!cleaned) return fallback
+
+  const lower = cleaned.toLowerCase()
+  const isBareHttpError =
+    /\bhttp\s*\d{3}\b/i.test(cleaned) ||
+    /^(?:erreur(?:\s+serveur)?\s*\(?\s*\d{3}\s*\)?)$/i.test(cleaned)
+  const isTechnical = isBareHttpError || technicalKeywords.some(kw => lower.includes(kw))
 
   if (isTechnical) {
     if (lower.includes('fetch') || lower.includes('network') || lower.includes('timeout') || lower.includes('abort')) {
@@ -46,5 +56,5 @@ export function sanitizeUserErrorMessage(
     return fallback
   }
 
-  return raw
+  return cleaned
 }
