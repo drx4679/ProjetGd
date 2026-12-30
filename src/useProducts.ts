@@ -649,13 +649,24 @@ export function useProducts() {
         .catch(() => {})
     }
 
-    async function loadFromApi() {
+    let lastFetchAt = 0
+    const MIN_REFETCH_GAP_MS = 15_000
+    const POLL_INTERVAL_MS = 60_000
+    let backoffUntil = 0
+
+    async function loadFromApi(force = false) {
       if (cancelled) return
+      const now = Date.now()
+      if (now < backoffUntil) return
+      if (!force && lastFetchAt > 0 && now - lastFetchAt < MIN_REFETCH_GAP_MS) {
+        return
+      }
       if (inFlight) {
         pendingReload = true
         return
       }
       inFlight = true
+      lastFetchAt = now
       try {
         let catalog2: any[] = []
         let publicData: any[] = []
@@ -663,6 +674,11 @@ export function useProducts() {
         const { getJweRequestHeaders, parseAndDecryptJwe } = await import('./jweClient')
         const headers = await getJweRequestHeaders({ Accept: 'application/json' })
         const res = await fetch('/api/products', { headers, cache: 'no-store' })
+        if (res.status === 429) {
+          const retrySec = Number(res.headers.get('retry-after'))
+          backoffUntil = Date.now() + (Number.isFinite(retrySec) && retrySec > 0 ? retrySec * 1000 : 60_000)
+          return
+        }
         if (res.ok) {
           const rawJson = await res.json()
           const json = await parseAndDecryptJwe<{ catalog2?: any[]; publicProducts?: any[] }>(rawJson)
@@ -690,8 +706,8 @@ export function useProducts() {
       }
     }
 
-    // Rafraîchissement immédiat au chargement + au retour sur l'onglet/survol + synchronisation temps réel (toutes les 1.2 s)
-    loadFromApi()
+    // Rafraîchissement immédiat au chargement + au retour sur l'onglet (anti-rebond 15 s) + synchronisation toutes les 60 s
+    loadFromApi(true)
 
     const onVisibilityOrFocus = () => {
       if (document.visibilityState === 'visible') {
@@ -702,20 +718,18 @@ export function useProducts() {
     window.addEventListener('focus', onVisibilityOrFocus)
     document.addEventListener('visibilitychange', onVisibilityOrFocus)
     window.addEventListener('online', onVisibilityOrFocus)
-    document.addEventListener('pointerenter', onVisibilityOrFocus)
 
     const pollInterval = window.setInterval(() => {
       if (document.visibilityState === 'visible') {
-        loadFromApi()
+        loadFromApi(true)
       }
-    }, 1200)
+    }, POLL_INTERVAL_MS)
 
     return () => {
       cancelled = true
       window.removeEventListener('focus', onVisibilityOrFocus)
       document.removeEventListener('visibilitychange', onVisibilityOrFocus)
       window.removeEventListener('online', onVisibilityOrFocus)
-      document.removeEventListener('pointerenter', onVisibilityOrFocus)
       window.clearInterval(pollInterval)
     }
   }, [initialCache])
