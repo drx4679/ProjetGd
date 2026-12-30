@@ -1901,13 +1901,6 @@ footer > span,
   }
 }
 
-/* ── 8. WHATSAPP PULSE — limiter à un seul cycle au mount ──
-   L'animation infinie est un gaspillage GPU. */
-
-.floating-whatsapp-pulse {
-  animation-iteration-count: 3 !important;  /* 3 pulses au lieu d'infini */
-}
-
 /* ── 9. REDUCED MOTION — granulaire (Emil Kowalski a11y) ──
    Garder les fades (compréhension), supprimer le mouvement. */
 
